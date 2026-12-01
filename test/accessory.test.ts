@@ -64,6 +64,7 @@ function makePlatform(opts: {
       hap: {
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
         HapStatusError: class HapStatusError extends Error { constructor(public hapStatus: number) { super(); } },
+        HAPStatus: { SERVICE_COMMUNICATION_FAILURE: -70402 },
       },
     },
     client: { setDeviceState: jest.fn().mockResolvedValue(undefined) },
