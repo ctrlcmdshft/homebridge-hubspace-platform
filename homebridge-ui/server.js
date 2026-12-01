@@ -49,6 +49,7 @@ class PluginUiServer {
       this.pushEvent(route, { success: true, ...result });
     } catch (err) {
       const msg = err.message || String(err);
+      console.error(`[Hubspace Platform UI] ${route} failed: ${msg}`);
       process.send({ action: 'error', payload: { requestId, success: false, data: msg } });
       this.pushEvent(route, { success: false, error: msg });
     }
@@ -125,11 +126,15 @@ class HubspaceUiServer extends PluginUiServer {
         return { success: false, needed2fa: true };
       }
 
-      if (r2.body && (r2.body.includes('Invalid username or password') || r2.body.includes('login-error'))) {
+      if (/Invalid username or password/i.test(r2.body ?? '')) {
         throw new Error('Invalid username or password.');
       }
 
-      throw new Error(`Unexpected response from Hubspace (HTTP ${r2.status}). Body preview: ${r2.body?.slice(0, 200)}`);
+      if (r2.body?.includes('login-error')) {
+        throw new Error('Hubspace returned a generic login error; the credentials were not specifically reported as invalid. Check the account for a lockout, verification request, or required password reset.');
+      }
+
+      throw new Error(`Unexpected response from Hubspace (HTTP ${r2.status}).`);
     } finally {
       this._loginInFlight = false;
     }

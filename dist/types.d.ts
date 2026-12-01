@@ -14,6 +14,7 @@ export interface HubspaceConfig {
     exposeStatusFault?: boolean;
     disableConclave?: boolean;
     invertOutletStatus?: boolean;
+    rainDelayDays?: number;
     excludedDevices?: string;
 }
 export interface AuthTokens {
@@ -95,6 +96,8 @@ export interface HubspaceAccessoryContext {
     manufacturerName?: string;
     model?: string;
     companionFor?: string;
+    waterTimerDurations?: Record<string, number>;
+    rememberedFanSpeed?: string | number;
 }
 export declare const SUPPORTED_DEVICE_CLASSES: Set<string>;
 export declare const FC: {
@@ -112,6 +115,10 @@ export declare const FC: {
     readonly OVERLOAD_STATE: "overload-state";
     readonly LOCK_CONTROL: "lock-control";
     readonly BATTERY_LEVEL: "battery-level";
+    readonly WATER_DETECTED: "water-detected";
+    readonly TIMER: "timer";
+    readonly MAX_ON_TIME: "max-on-time";
+    readonly SCHEDULE_PAUSE: "schedule-pause";
 };
 export type FunctionClass = (typeof FC)[keyof typeof FC];
 //# sourceMappingURL=types.d.ts.map

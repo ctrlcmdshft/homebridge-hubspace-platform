@@ -17,6 +17,7 @@ class HubspacePlatform {
     verbose;
     exposeStatusFault;
     invertOutletStatus;
+    rainDelayDays;
     configured;
     pollTimer = null;
     consecutiveFailCycles = 0;
@@ -37,6 +38,10 @@ class HubspacePlatform {
         this.verbose = this.cfg.verbose ?? false;
         this.exposeStatusFault = this.cfg.exposeStatusFault ?? false;
         this.invertOutletStatus = this.cfg.invertOutletStatus ?? false;
+        const rainDelayDays = Number(this.cfg.rainDelayDays);
+        this.rainDelayDays = Number.isFinite(rainDelayDays) && rainDelayDays >= 1
+            ? Math.min(15, Math.round(rainDelayDays))
+            : undefined;
         this.conclaveLog = (0, utils_1.createLogger)(this.log, 'Conclave');
         this.pollLog = (0, utils_1.createLogger)(this.log, 'Poll');
         if (!this.cfg.username || !this.cfg.password) {
@@ -126,7 +131,7 @@ class HubspacePlatform {
             seenUUIDs.add(uuid);
             const existing = this.cachedAccessories.get(uuid);
             if (existing) {
-                existing.context = this.buildContext(device);
+                existing.context = { ...existing.context, ...this.buildContext(device) };
                 this.api.updatePlatformAccessories([existing]);
                 const handler = (0, accessory_1.createAccessory)(this, existing, device);
                 if (handler) {

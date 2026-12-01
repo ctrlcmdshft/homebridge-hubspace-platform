@@ -6,6 +6,8 @@ import {
   OutletAccessory,
   PortableAcAccessory,
   LandscapeTransformerAccessory,
+  WaterLeakSensorAccessory,
+  WaterTimerAccessory,
 } from '../src/accessory';
 import { DeviceStateValue, FC } from '../src/types';
 
@@ -40,8 +42,15 @@ const TargetHeaterCoolerState = { AUTO: 0, HEAT: 1, COOL: 2 };
 const LockCurrentState = { UNSECURED: 0, SECURED: 1, JAMMED: 2, UNKNOWN: 3 };
 const LockTargetState = { UNSECURED: 0, SECURED: 1 };
 const StatusLowBattery = { BATTERY_LEVEL_NORMAL: 0, BATTERY_LEVEL_LOW: 1 };
+const LeakDetected = { LEAK_NOT_DETECTED: 0, LEAK_DETECTED: 1 };
+const InUse = { NOT_IN_USE: 0, IN_USE: 1 };
+const ValveType = { GENERIC_VALVE: 0, IRRIGATION: 1, SHOWER_HEAD: 2, WATER_FAUCET: 3 };
 
-function makePlatform(opts: { exposeStatusFault?: boolean; verbose?: boolean } = {}) {
+function makePlatform(opts: {
+  exposeStatusFault?: boolean;
+  verbose?: boolean;
+  rainDelayDays?: number;
+} = {}) {
   const svc = makeSvcMock();
   return {
     log: { info: jest.fn(), debug: jest.fn(), warn: jest.fn(), error: jest.fn() },
@@ -49,7 +58,9 @@ function makePlatform(opts: { exposeStatusFault?: boolean; verbose?: boolean } =
     verbose: opts.verbose ?? false,
     exposeStatusFault: opts.exposeStatusFault ?? false,
     invertOutletStatus: false,
+    rainDelayDays: opts.rainDelayDays,
     api: {
+      updatePlatformAccessories: jest.fn(),
       hap: {
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
         HapStatusError: class HapStatusError extends Error { constructor(public hapStatus: number) { super(); } },
@@ -65,6 +76,8 @@ function makePlatform(opts: { exposeStatusFault?: boolean; verbose?: boolean } =
       HeaterCooler: 'HeaterCooler',
       LockMechanism: 'LockMechanism',
       Battery: 'Battery',
+      LeakSensor: 'LeakSensor',
+      Valve: 'Valve',
       AccessoryInformation: 'AccessoryInformation',
     },
     Characteristic: {
@@ -83,6 +96,12 @@ function makePlatform(opts: { exposeStatusFault?: boolean; verbose?: boolean } =
       LockTargetState,
       BatteryLevel: 'BatteryLevel',
       StatusLowBattery,
+      LeakDetected,
+      InUse,
+      ValveType,
+      SetDuration: 'SetDuration',
+      RemainingDuration: 'RemainingDuration',
+      ConfiguredName: 'ConfiguredName',
       CurrentTemperature: 'CurrentTemperature',
       CoolingThresholdTemperature: 'CoolingThresholdTemperature',
       Manufacturer: 'Manufacturer',
@@ -228,7 +247,7 @@ describe('FanAccessory', () => {
       expect(platform._svc.updateCharacteristic).toHaveBeenCalledWith('RotationSpeed', expected);
     });
 
-    it('returns 0 when fan is inactive', () => {
+    it('keeps the remembered speed visible when the fan is inactive', () => {
       const platform = makePlatform();
       const acc = makeAccessoryMock(platform);
       const device = makeFanDevice([sv(FC.POWER, 'off', 'fan-power'), sv(FC.FAN_SPEED, 'fan-speed-050', 'fan-speed')]);
@@ -236,7 +255,7 @@ describe('FanAccessory', () => {
 
       fanAcc.updateState(device.values);
 
-      expect(platform._svc.updateCharacteristic).toHaveBeenCalledWith('RotationSpeed', 0);
+      expect(platform._svc.updateCharacteristic).toHaveBeenCalledWith('RotationSpeed', 50);
     });
 
     it('updates correctly when state changes', () => {
@@ -475,6 +494,38 @@ describe('FanAccessory', () => {
         expect.objectContaining({ functionClass: FC.FAN_SPEED, value: 'fan-speed-050' }),
       ]);
       expect(platform._svc.updateCharacteristic).toHaveBeenCalledWith('RotationSpeed', 50);
+    });
+
+    it('restores the remembered fan speed after a Homebridge restart', async () => {
+      const platform = makePlatform();
+      const acc = makeAccessoryMock(platform);
+      const activeDevice = makeFanDevice([
+        sv(FC.POWER, 'on', 'fan-power'),
+        sv(FC.FAN_SPEED, 'fan-speed-025', 'fan-speed'),
+      ]);
+      new FanAccessory(platform as any, acc as any, activeDevice as any);
+      expect(acc.context).toEqual({ rememberedFanSpeed: 'fan-speed-025' });
+
+      const restartedPlatform = makePlatform();
+      const restartedAcc = makeAccessoryMock(restartedPlatform);
+      restartedAcc.context = { ...acc.context };
+      const inactiveDevice = makeFanDevice([
+        sv(FC.POWER, 'off', 'fan-power'),
+        sv(FC.FAN_SPEED, 'fan-speed-100', 'fan-speed'),
+      ]);
+      new FanAccessory(restartedPlatform as any, restartedAcc as any, inactiveDevice as any);
+      const onSetActive: (v: number) => void =
+        (restartedPlatform._svc._char.onSet as jest.Mock).mock.calls[0][0];
+
+      onSetActive(Active.ACTIVE);
+      jest.runOnlyPendingTimers();
+      await Promise.resolve();
+
+      const [, patches] = (restartedPlatform.client.setDeviceState as jest.Mock).mock.calls[0];
+      expect(patches).toEqual([
+        expect.objectContaining({ functionClass: FC.POWER, value: 'on' }),
+        expect.objectContaining({ functionClass: FC.FAN_SPEED, value: 'fan-speed-025' }),
+      ]);
     });
 
     it('does not let an inactive synthetic 100% write replace the remembered speed', async () => {
@@ -1827,5 +1878,394 @@ describe('DoorLockAccessory', () => {
         'BatteryLevel', expect.any(Error),
       );
     });
+  });
+});
+
+// ── WaterLeakSensorAccessory ─────────────────────────────────────────────────
+
+function makeWaterLeakSensorDevice(values: DeviceStateValue[]) {
+  return {
+    id: 'leak-1', allIds: ['leak-1'], typeId: 'metadevice.device',
+    friendlyName: 'Water Leak Sensor', deviceClass: 'water-leak-sensor',
+    manufacturerName: 'Defiant', model: 'SWLZ20BWB', values,
+  };
+}
+
+describe('WaterLeakSensorAccessory', () => {
+  it.each([
+    ['normal', LeakDetected.LEAK_NOT_DETECTED],
+    ['water-detected', LeakDetected.LEAK_DETECTED],
+    ['detected', LeakDetected.LEAK_DETECTED],
+    [true, LeakDetected.LEAK_DETECTED],
+  ])('maps water-detected=%j to HomeKit state %i', (value, expected) => {
+    const platform = makePlatform();
+    const acc = makeAccessoryMock(platform);
+    const device = makeWaterLeakSensorDevice([
+      sv(FC.WATER_DETECTED, value, 'default'),
+      sv(FC.BATTERY_LEVEL, 100, 'default'),
+    ]);
+    const sensor = new WaterLeakSensorAccessory(platform as any, acc as any, device as any);
+
+    sensor.updateState(device.values);
+
+    expect(platform._svc.updateCharacteristic).toHaveBeenCalledWith(LeakDetected, expected);
+  });
+
+  it('exposes battery level and low-battery status', () => {
+    const platform = makePlatform();
+    const acc = makeAccessoryMock(platform);
+    const device = makeWaterLeakSensorDevice([
+      sv(FC.WATER_DETECTED, 'normal', 'default'),
+      sv(FC.BATTERY_LEVEL, 20, 'default'),
+    ]);
+    const sensor = new WaterLeakSensorAccessory(platform as any, acc as any, device as any);
+
+    sensor.updateState(device.values);
+
+    expect(platform._svc.updateCharacteristic).toHaveBeenCalledWith('BatteryLevel', 20);
+    expect(platform._svc.updateCharacteristic).toHaveBeenCalledWith(
+      StatusLowBattery, StatusLowBattery.BATTERY_LEVEL_LOW,
+    );
+  });
+
+  it('does not mark a sleeping battery sensor offline when available is false', () => {
+    const platform = makePlatform();
+    const acc = makeAccessoryMock(platform);
+    const device = makeWaterLeakSensorDevice([
+      sv(FC.WATER_DETECTED, 'normal', 'default'),
+      sv(FC.BATTERY_LEVEL, 100, 'default'),
+      sv(FC.AVAILABLE, false, 'default'),
+    ]);
+    const sensor = new WaterLeakSensorAccessory(platform as any, acc as any, device as any);
+    (platform._svc.updateCharacteristic as jest.Mock).mockClear();
+
+    sensor.updateState(device.values);
+
+    expect(platform._svc.updateCharacteristic).toHaveBeenCalledWith(
+      LeakDetected, LeakDetected.LEAK_NOT_DETECTED,
+    );
+    expect(platform._svc.updateCharacteristic).not.toHaveBeenCalledWith(
+      LeakDetected, expect.any(Error),
+    );
+  });
+});
+
+// ── WaterTimerAccessory ────────────────────────────────────────────────────────
+
+function makeWaterTimerDevice(values: DeviceStateValue[]) {
+  return {
+    id: 'timer-1', allIds: ['timer-1'], typeId: 'metadevice.device',
+    friendlyName: 'Water Timer', deviceClass: 'water-timer',
+    manufacturerName: 'Hubspace', model: 'test-model', values,
+  };
+}
+
+describe('WaterTimerAccessory', () => {
+  const values = [
+    sv(FC.TOGGLE, 'on', 'spigot-1'),
+    sv(FC.TOGGLE, 'off', 'spigot-2'),
+    sv(FC.BATTERY_LEVEL, 60),
+  ];
+
+  it('exposes each spigot as an irrigation valve and reports its state', () => {
+    const platform = makePlatform();
+    const acc = makeMultiServiceAccessoryMock(platform);
+    const timer = new WaterTimerAccessory(platform as any, acc as any, makeWaterTimerDevice(values) as any);
+
+    timer.updateState(values);
+
+    const spigot1 = acc.services.find(s => s.subtype === 'spigot-1')!;
+    const spigot2 = acc.services.find(s => s.subtype === 'spigot-2')!;
+    expect(spigot1.setCharacteristic).toHaveBeenCalledWith(ValveType, ValveType.IRRIGATION);
+    expect(spigot1.setCharacteristic).toHaveBeenCalledWith(
+      'ConfiguredName', 'Water Timer Spigot 1',
+    );
+    expect(spigot2.setCharacteristic).toHaveBeenCalledWith(
+      'ConfiguredName', 'Water Timer Spigot 2',
+    );
+    expect(spigot1.updateCharacteristic).toHaveBeenCalledWith(Active, Active.ACTIVE);
+    expect(spigot1.updateCharacteristic).toHaveBeenCalledWith(InUse, InUse.IN_USE);
+    expect(spigot2.updateCharacteristic).toHaveBeenCalledWith(Active, Active.INACTIVE);
+    expect(spigot2.updateCharacteristic).toHaveBeenCalledWith(InUse, InUse.NOT_IN_USE);
+  });
+
+  it('starts each spigot with a safe one-minute default duration', async () => {
+    jest.useFakeTimers();
+    const platform = makePlatform();
+    const acc = makeMultiServiceAccessoryMock(platform);
+    new WaterTimerAccessory(platform as any, acc as any, makeWaterTimerDevice(values) as any);
+    const spigot2 = acc.services.find(s => s.subtype === 'spigot-2')!;
+    const onSet: (v: number) => void = (spigot2._char.onSet as jest.Mock).mock.calls[0][0];
+
+    onSet(Active.ACTIVE);
+    jest.runOnlyPendingTimers();
+    await Promise.resolve();
+
+    expect(platform.client.setDeviceState).toHaveBeenCalledWith('timer-1', [
+      expect.objectContaining({
+        functionClass: FC.TIMER,
+        functionInstance: 'spigot-2',
+        value: 1,
+      }),
+      expect.objectContaining({
+        functionClass: FC.TOGGLE,
+        functionInstance: 'spigot-2',
+        value: 'on',
+      }),
+    ]);
+    jest.useRealTimers();
+  });
+
+  it('converts a HomeKit duration in seconds to Hubspace minutes', async () => {
+    jest.useFakeTimers();
+    const platform = makePlatform();
+    const acc = makeMultiServiceAccessoryMock(platform);
+    new WaterTimerAccessory(platform as any, acc as any, makeWaterTimerDevice(values) as any);
+    const spigot2 = acc.services.find(s => s.subtype === 'spigot-2')!;
+    const setDuration: (v: number) => void = (spigot2._char.onSet as jest.Mock).mock.calls[1][0];
+    const setActive: (v: number) => void = (spigot2._char.onSet as jest.Mock).mock.calls[0][0];
+
+    setDuration(300);
+    setActive(Active.ACTIVE);
+    jest.runOnlyPendingTimers();
+    await Promise.resolve();
+
+    expect(platform.client.setDeviceState).toHaveBeenCalledWith('timer-1', [
+      expect.objectContaining({
+        functionClass: FC.TIMER,
+        functionInstance: 'spigot-2',
+        value: 5,
+      }),
+      expect.objectContaining({
+        functionClass: FC.TOGGLE,
+        functionInstance: 'spigot-2',
+        value: 'on',
+      }),
+    ]);
+    jest.useRealTimers();
+  });
+
+  it('restores each selected watering duration after a restart', async () => {
+    jest.useFakeTimers();
+    const platform = makePlatform();
+    const acc = makeMultiServiceAccessoryMock(platform);
+    new WaterTimerAccessory(platform as any, acc as any, makeWaterTimerDevice(values) as any);
+    const spigot2 = acc.services.find(s => s.subtype === 'spigot-2')!;
+    const setDuration: (v: number) => void = (spigot2._char.onSet as jest.Mock).mock.calls[1][0];
+
+    setDuration(300);
+
+    expect(acc.context).toEqual({ waterTimerDurations: { 'spigot-2': 300 } });
+    expect(platform.api.updatePlatformAccessories).toHaveBeenCalledWith([acc]);
+
+    const restartedPlatform = makePlatform();
+    const restartedAcc = makeMultiServiceAccessoryMock(restartedPlatform);
+    restartedAcc.context = { ...acc.context };
+    new WaterTimerAccessory(
+      restartedPlatform as any,
+      restartedAcc as any,
+      makeWaterTimerDevice(values) as any,
+    );
+    const restoredSpigot2 = restartedAcc.services.find(s => s.subtype === 'spigot-2')!;
+    const setActive: (v: number) => void =
+      (restoredSpigot2._char.onSet as jest.Mock).mock.calls[0][0];
+
+    setActive(Active.ACTIVE);
+    jest.runOnlyPendingTimers();
+    await Promise.resolve();
+
+    expect(restartedPlatform.client.setDeviceState).toHaveBeenCalledWith('timer-1', [
+      expect.objectContaining({
+        functionClass: FC.TIMER,
+        functionInstance: 'spigot-2',
+        value: 5,
+      }),
+      expect.objectContaining({
+        functionClass: FC.TOGGLE,
+        functionInstance: 'spigot-2',
+        value: 'on',
+      }),
+    ]);
+    jest.useRealTimers();
+  });
+
+  it('does not overwrite names on restored water-timer services', () => {
+    const platform = makePlatform();
+    const acc = makeMultiServiceAccessoryMock(platform);
+    const spigot1 = Object.assign(makeSvcMock(), { subtype: 'spigot-1' });
+    const spigot2 = Object.assign(makeSvcMock(), { subtype: 'spigot-2' });
+    const rainDelay = Object.assign(makeSvcMock(), { subtype: 'rain-delay' });
+    acc.services.push(spigot1, spigot2, rainDelay);
+    const rainValues = [
+      ...values,
+      sv(FC.SCHEDULE_PAUSE, 'off', 'active'),
+    ];
+
+    new WaterTimerAccessory(platform as any, acc as any, makeWaterTimerDevice(rainValues) as any);
+
+    for (const service of [spigot1, spigot2, rainDelay]) {
+      expect(service.setCharacteristic).not.toHaveBeenCalledWith('Name', expect.anything());
+      expect(service.setCharacteristic).not.toHaveBeenCalledWith('ConfiguredName', expect.anything());
+    }
+  });
+
+  it('sends a 48-hour rain-delay window and active state', async () => {
+    jest.useFakeTimers();
+    jest.setSystemTime(new Date('2026-11-25T12:00:00Z'));
+    const platform = makePlatform();
+    const acc = makeMultiServiceAccessoryMock(platform);
+    const rainValues = [
+      ...values,
+      sv(FC.SCHEDULE_PAUSE, 'off', 'active'),
+      sv(FC.SCHEDULE_PAUSE, {
+        'schedule-pause-time-array': { schedulePauseTimeArray: [] },
+      }, 'rain-delay'),
+    ];
+    new WaterTimerAccessory(platform as any, acc as any, makeWaterTimerDevice(rainValues) as any);
+    const rainDelay = acc.services.find(s => s.subtype === 'rain-delay')!;
+    const setRainDelay: (v: boolean) => void = (rainDelay._char.onSet as jest.Mock).mock.calls[0][0];
+
+    setRainDelay(true);
+    jest.runOnlyPendingTimers();
+    await Promise.resolve();
+
+    const startTime = Math.floor(Date.now() / 1000);
+    expect(platform.client.setDeviceState).toHaveBeenCalledWith('timer-1', [
+      expect.objectContaining({
+        functionClass: FC.SCHEDULE_PAUSE,
+        functionInstance: 'rain-delay',
+        value: {
+          'schedule-pause-time-array': {
+            schedulePauseTimeArray: [{
+              flags: 0,
+              startTime,
+              endTime: startTime + (48 * 60 * 60),
+              version: 0,
+            }],
+          },
+        },
+      }),
+      expect.objectContaining({
+        functionClass: FC.SCHEDULE_PAUSE,
+        functionInstance: 'active',
+        value: 'on',
+      }),
+    ]);
+    jest.useRealTimers();
+  });
+
+  it('holds the requested rain-delay state while Hubspace applies it', async () => {
+    jest.useFakeTimers();
+    jest.setSystemTime(new Date('2026-11-25T12:00:00Z'));
+    const platform = makePlatform();
+    const acc = makeMultiServiceAccessoryMock(platform);
+    const rainValues = [
+      ...values,
+      sv(FC.SCHEDULE_PAUSE, 'on', 'active'),
+      sv(FC.SCHEDULE_PAUSE, {
+        'schedule-pause-time-array': { schedulePauseTimeArray: [{}] },
+      }, 'rain-delay'),
+    ];
+    const timer = new WaterTimerAccessory(
+      platform as any, acc as any, makeWaterTimerDevice(rainValues) as any,
+    );
+    const rainDelay = acc.services.find(s => s.subtype === 'rain-delay')!;
+    expect(rainDelay.setCharacteristic).toHaveBeenCalledWith(
+      'ConfiguredName', 'Water Timer Rain Delay',
+    );
+    const setRainDelay: (v: boolean) => void = (rainDelay._char.onSet as jest.Mock).mock.calls[0][0];
+
+    setRainDelay(false);
+    jest.advanceTimersByTime(10000);
+    (rainDelay.updateCharacteristic as jest.Mock).mockClear();
+    timer.updateState(rainValues);
+
+    expect(rainDelay.updateCharacteristic).toHaveBeenCalledWith('On', false);
+    jest.useRealTimers();
+  });
+
+  it('reuses the rain-delay duration previously selected in Hubspace', async () => {
+    jest.useFakeTimers();
+    jest.setSystemTime(new Date('2026-11-25T12:00:00Z'));
+    const platform = makePlatform();
+    const acc = makeMultiServiceAccessoryMock(platform);
+    const startTime = Math.floor(Date.now() / 1000) - 60;
+    const rainValues = [
+      ...values,
+      sv(FC.SCHEDULE_PAUSE, 'off', 'active'),
+      sv(FC.SCHEDULE_PAUSE, {
+        'schedule-pause-time-array': {
+          schedulePauseTimeArray: [{
+            flags: 0,
+            startTime,
+            endTime: startTime + (3 * 24 * 60 * 60),
+            version: 0,
+          }],
+        },
+      }, 'rain-delay'),
+    ];
+    new WaterTimerAccessory(platform as any, acc as any, makeWaterTimerDevice(rainValues) as any);
+    const rainDelay = acc.services.find(s => s.subtype === 'rain-delay')!;
+    const setRainDelay: (v: boolean) => void = (rainDelay._char.onSet as jest.Mock).mock.calls[0][0];
+
+    setRainDelay(true);
+    jest.runOnlyPendingTimers();
+    await Promise.resolve();
+
+    const [, patches] = (platform.client.setDeviceState as jest.Mock).mock.calls[0];
+    const window = patches[0].value['schedule-pause-time-array'].schedulePauseTimeArray[0];
+    expect(window.endTime - window.startTime).toBe(3 * 24 * 60 * 60);
+    jest.useRealTimers();
+  });
+
+  it('uses the configured rain-delay duration instead of the Hubspace duration', async () => {
+    jest.useFakeTimers();
+    jest.setSystemTime(new Date('2026-11-25T12:00:00Z'));
+    const platform = makePlatform({ rainDelayDays: 4 });
+    const acc = makeMultiServiceAccessoryMock(platform);
+    const startTime = Math.floor(Date.now() / 1000) - 60;
+    const rainValues = [
+      ...values,
+      sv(FC.SCHEDULE_PAUSE, 'off', 'active'),
+      sv(FC.SCHEDULE_PAUSE, {
+        'schedule-pause-time-array': {
+          schedulePauseTimeArray: [{
+            flags: 0,
+            startTime,
+            endTime: startTime + (2 * 24 * 60 * 60),
+            version: 0,
+          }],
+        },
+      }, 'rain-delay'),
+    ];
+    new WaterTimerAccessory(platform as any, acc as any, makeWaterTimerDevice(rainValues) as any);
+    const rainDelay = acc.services.find(s => s.subtype === 'rain-delay')!;
+    const setRainDelay: (v: boolean) => void = (rainDelay._char.onSet as jest.Mock).mock.calls[0][0];
+
+    setRainDelay(true);
+    jest.runOnlyPendingTimers();
+    await Promise.resolve();
+
+    const [, patches] = (platform.client.setDeviceState as jest.Mock).mock.calls[0];
+    const window = patches[0].value['schedule-pause-time-array'].schedulePauseTimeArray[0];
+    expect(window.endTime - window.startTime).toBe(4 * 24 * 60 * 60);
+    jest.useRealTimers();
+  });
+
+  it('reports battery level and low-battery status', () => {
+    const platform = makePlatform();
+    const acc = makeMultiServiceAccessoryMock(platform);
+    const lowBatteryValues = [sv(FC.TOGGLE, 'off', 'spigot-1'), sv(FC.BATTERY_LEVEL, 20)];
+    const timer = new WaterTimerAccessory(
+      platform as any, acc as any, makeWaterTimerDevice(lowBatteryValues) as any,
+    );
+
+    timer.updateState(lowBatteryValues);
+
+    const battery = acc.services.find(s => s.subtype === undefined)!;
+    expect(battery.updateCharacteristic).toHaveBeenCalledWith('BatteryLevel', 20);
+    expect(battery.updateCharacteristic).toHaveBeenCalledWith(
+      StatusLowBattery, StatusLowBattery.BATTERY_LEVEL_LOW,
+    );
   });
 });

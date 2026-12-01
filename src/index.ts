@@ -1,4 +1,4 @@
-import { API } from 'homebridge';
+import type { API } from 'homebridge';
 import { PLUGIN_NAME, PLATFORM_NAME } from './types';
 import { HubspacePlatform } from './platform';
 

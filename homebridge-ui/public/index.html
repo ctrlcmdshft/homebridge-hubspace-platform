@@ -207,9 +207,13 @@ homebridge.addEventListener('ready', async () => {
   }
 
   async function requestWithPushFallback(route, body, ms) {
-    const pushP = waitForPush(route, ms).catch(() => undefined);
-    const requestP = homebridge.request(route, body).catch(() => undefined);
-    return withTimeout(Promise.race([requestP, pushP]), ms);
+    const pushP = waitForPush(route, ms);
+    const requestP = homebridge.request(route, body);
+
+    // Some Homebridge UI versions reject the request before delivering the
+    // server's push event. Wait for the first successful response so the
+    // useful server error is not replaced with a generic timeout message.
+    return withTimeout(Promise.any([requestP, pushP]), ms);
   }
 
   // ── saveConfig: save username+password to plugin config ──────────────────────
@@ -271,7 +275,7 @@ homebridge.addEventListener('ready', async () => {
       // Attempt PKCE. Prefer the direct request response; keep push as a
       // compatibility fallback for older Homebridge UI IPC behavior.
       let pkceResult;
-      pkceResult = await requestWithPushFallback('/start-login', { username, password }, 20000);
+      pkceResult = await requestWithPushFallback('/start-login', { username, password }, 50000);
 
       if (pkceResult?.needed2fa) {
         showing2fa = true;
@@ -281,7 +285,7 @@ homebridge.addEventListener('ready', async () => {
         return;
       }
       if (!pkceResult) {
-        setAlert('creds-alert', 'Server did not respond — please restart Homebridge and try again.');
+        setAlert('creds-alert', 'Login timed out. Check the Homebridge log and network connection, then try again.');
         return;
       }
       if (pkceResult?.success === false) {
@@ -313,9 +317,9 @@ homebridge.addEventListener('ready', async () => {
     setLoading('btn-otp', 'btn-otp-spinner', true);
     try {
       let otpResult;
-      otpResult = await requestWithPushFallback('/submit-otp', { emailCode: getOtpCode() }, 20000);
+      otpResult = await requestWithPushFallback('/submit-otp', { emailCode: getOtpCode() }, 35000);
       if (!otpResult) {
-        setAlert('otp-alert', 'Server did not respond — please restart Homebridge and try again.');
+        setAlert('otp-alert', 'Code verification timed out. Check the Homebridge log and network connection, then try again.');
         clearOtp();
         setTimeout(() => $('o1').focus(), 50);
         return;

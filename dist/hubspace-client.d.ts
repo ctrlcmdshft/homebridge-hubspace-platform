@@ -1,4 +1,4 @@
-import { Logger } from 'homebridge';
+import type { Logger } from 'homebridge';
 import { HubspaceDevice, DeviceStateValue } from './types';
 export declare class HubspaceClient {
     private readonly username;

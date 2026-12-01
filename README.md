@@ -49,6 +49,8 @@ Support is capability-based, so nearby Hubspace models often work even if they a
 | Portable/window ACs | Vissani VAP05R1AWT, VAW06R1AWTS-style models; `portable-air-conditioner` | HeaterCooler service with power, cool-only target mode, cooling setpoint, current temperature, fan speed, StatusFault | Tested with hardware and community logs |
 | Landscape transformers | Hampton Bay Smart 200W Landscape Transformer (HB-200-1215WIFI); `landscape-transformer` | Master switch, one switch per detected zone, overload StatusFault | Community tested |
 | Door locks | Defiant Hubspace door locks; `door-lock` | Lock/unlock, current lock state, battery level, StatusFault | Implemented from community logs, untested |
+| Water leak sensors | Defiant Wireless Smart Water Leak Detector (`SWLZ20BWB`); `water-leak-sensor` | Native HomeKit leak detection and notifications, battery level, low-battery status | Implemented from community capability dump, awaiting hardware test |
+| Water timers | Husky Water Timer (`867006-1004`); two-zone `water-timer` devices | Separate HomeKit irrigation valve for each spigot, watering duration, remaining time, battery status, rain-delay switch | Community tested |
 
 Device-dependent controls only appear when the Hubspace API reports the matching capability:
 
@@ -67,8 +69,8 @@ Smart switches are implemented based on the Afero API but have not yet been veri
 
 ## Requirements
 
-- **Node.js** 22 or 24
-- **Homebridge** 1.8.0 or newer, including Homebridge 2.x
+- **Node.js** 22, 24, or 26
+- **Homebridge** 1.8.5 or newer, including Homebridge 2.x
 - A Hubspace / Home Depot account with at least one paired device
 
 ## Two-factor authentication (2FA)
@@ -127,6 +129,7 @@ Minimal `config.json` entry under `"platforms"`:
 | `exposeMasterPowerSwitch` | boolean | `false` | Add a separate Switch tile for the ceiling-fan master power relay (only appears on fans where the master relay is distinct from the fan control) |
 | `exposeStatusFault` | boolean | `false` | Add a non-standard fault indicator to fan and light services when Hubspace reports the device offline. Visible in third-party HomeKit apps such as Eve or Controller for HomeKit; Apple Home may not display it. |
 | `invertOutletStatus` | boolean | `false` | Invert the reported on/off state for smart plugs that report their status backwards |
+| `rainDelayDays` | integer | Optional | Set 1-15 days for rain delays enabled from HomeKit. Leave blank to reuse the most recent duration selected in Hubspace, or two days if none has been reported. |
 | `excludedDevices` | string | — | Comma-separated Hubspace friendly names to hide from HomeKit, matched case-insensitively. Useful for duplicate devices, unwanted sub-devices, or devices managed by another plugin. |
 | `tokenCachePath` | string | — | Override the path for the cached auth token file. Leave blank to use the Homebridge storage directory (recommended). |
 

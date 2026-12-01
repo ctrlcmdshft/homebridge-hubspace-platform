@@ -14,6 +14,8 @@ exports.SUPPORTED_DEVICE_CLASSES = new Set([
     'portable-air-conditioner',
     'landscape-transformer',
     'door-lock',
+    'water-leak-sensor',
+    'water-timer',
 ]);
 exports.FC = {
     POWER: 'power',
@@ -30,5 +32,9 @@ exports.FC = {
     OVERLOAD_STATE: 'overload-state',
     LOCK_CONTROL: 'lock-control',
     BATTERY_LEVEL: 'battery-level',
+    WATER_DETECTED: 'water-detected',
+    TIMER: 'timer',
+    MAX_ON_TIME: 'max-on-time',
+    SCHEDULE_PAUSE: 'schedule-pause',
 };
 //# sourceMappingURL=types.js.map

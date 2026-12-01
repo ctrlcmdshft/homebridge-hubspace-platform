@@ -1,5 +1,44 @@
 # Changelog
 
+## [2.1.8] - 2026-12-01
+
+This release adds community-tested support for Hubspace water timers, adds water-leak sensor support, improves login diagnostics, supports Node.js 26, and preserves fan and water-timer preferences across Homebridge restarts.
+
+### Added
+
+- **Water-timer support** — two-zone Hubspace water timers, including the Husky `867006-1004`, expose each spigot as a separate HomeKit irrigation valve.
+- **Watering duration and remaining time** — each spigot supports watering durations from one minute up to the device's reported maximum and displays the remaining watering time.
+- **Rain-delay control** — supported water timers expose a separate Rain Delay switch.
+- **Rain Delay Duration setting** — optionally select a 1–15 day rain delay in the plugin settings. Leave it blank to reuse the duration selected in Hubspace, or two days if no duration has been reported.
+- **Water-timer battery status** — battery level and low-battery status are exposed in HomeKit.
+- **Water-leak sensor support** — supported `water-leak-sensor` devices expose native HomeKit leak detection, notifications, battery level, and low-battery status.
+
+### Fixed
+
+- **Water-timer settings after restart** — valve names, room assignments, and selected watering durations are preserved when Homebridge restarts.
+- **Water-timer service restoration** — existing spigot and rain-delay services are restored instead of being recreated during startup.
+- **Rain-delay state synchronization** — HomeKit keeps the requested state while Hubspace finishes applying the rain-delay schedule.
+- **Fan speed after restart** — the last nonzero fan speed is preserved, preventing fans from returning to 100% after Homebridge restarts.
+- **Homebridge module compatibility** — runtime imports now use the Homebridge API directly, avoiding CommonJS-to-ESM loading conflicts with newer Homebridge releases.
+- **Sleeping water sensors** — battery-powered leak sensors remain responsive when Hubspace reports them unavailable between sensor updates.
+- **Login error reporting** — the plugin settings now wait for the detailed server response when Homebridge rejects the initial request, instead of immediately replacing it with a generic error.
+- **Login timeout handling** — login and verification-code requests now allow enough time for Hubspace authentication on slower Homebridge hosts or network connections.
+- **Login diagnostics** — authentication failures now add a sanitized error message to the Homebridge log without logging usernames, passwords, verification codes, or tokens.
+- **Login response details** — logs now distinguish Hubspace's explicit invalid-credentials response from a generic account login error, which can indicate a lockout, verification request, or required password reset.
+
+### Changed
+
+- **Node.js 26 support** — package compatibility metadata and the build matrix now include the current Node.js 26 LTS release.
+- **Homebridge compatibility** — the supported range is Homebridge 1.8.5 or newer, including Homebridge 2.x.
+- **Dependency maintenance** — runtime and development dependencies have been updated.
+
+### Thanks
+
+- Thanks to @yzvy4dgptw-png for requesting support for the Husky `867006-1004` water timer and to @mjbrowns for providing detailed logs and testing the spigots, watering durations, rain delay, and restart behavior in issue #32.
+- Thanks to @echap1 for providing the capability dump for the Defiant `SWLZ20BWB` water-leak sensor in issue #44.
+
+---
+
 ## [2.1.7] - 2026-09-18
 
 This release improves multi-outlet accessory migration and adds support for fans that advertise device-specific speed categories, including the nine-speed Home Decorators Collection Tager fan.

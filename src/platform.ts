@@ -1,4 +1,4 @@
-import {
+import type {
   API,
   DynamicPlatformPlugin,
   Logger,
@@ -27,6 +27,7 @@ export class HubspacePlatform implements DynamicPlatformPlugin {
   public readonly verbose: boolean;
   public readonly exposeStatusFault: boolean;
   public readonly invertOutletStatus: boolean;
+  public readonly rainDelayDays: number | undefined;
   private readonly configured: boolean;
 
   private pollTimer: ReturnType<typeof setInterval> | null = null;
@@ -52,6 +53,10 @@ export class HubspacePlatform implements DynamicPlatformPlugin {
     this.verbose = this.cfg.verbose ?? false;
     this.exposeStatusFault = this.cfg.exposeStatusFault ?? false;
     this.invertOutletStatus = this.cfg.invertOutletStatus ?? false;
+    const rainDelayDays = Number(this.cfg.rainDelayDays);
+    this.rainDelayDays = Number.isFinite(rainDelayDays) && rainDelayDays >= 1
+      ? Math.min(15, Math.round(rainDelayDays))
+      : undefined;
     this.conclaveLog = createLogger(this.log, 'Conclave');
     this.pollLog = createLogger(this.log, 'Poll');
 
@@ -194,8 +199,8 @@ export class HubspacePlatform implements DynamicPlatformPlugin {
       const existing = this.cachedAccessories.get(uuid);
 
       if (existing) {
-        // Update the cached accessory with fresh device info.
-        existing.context = this.buildContext(device);
+        // Keep accessory-specific preferences while refreshing discovery metadata.
+        existing.context = { ...existing.context, ...this.buildContext(device) };
         this.api.updatePlatformAccessories([existing]);
         const handler = createAccessory(this, existing, device);
         if (handler) {

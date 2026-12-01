@@ -1,8 +1,8 @@
 {
   "name": "homebridge-hubspace-platform",
   "displayName": "Homebridge Hubspace Platform",
-  "version": "2.1.7",
-  "description": "Homebridge platform plugin for Hubspace smart home devices (Home Depot / Afero cloud). Supports lights, ceiling fans, outlets, switches, ACs, landscape transformers, and locks.",
+  "version": "2.1.8",
+  "description": "Homebridge platform plugin for Hubspace smart home devices (Home Depot / Afero cloud). Supports lights, fans, outlets, switches, ACs, locks, water timers, and leak sensors.",
   "license": "MIT",
   "author": "ctrlcmdshft",
   "homepage": "https://github.com/ctrlcmdshft/homebridge-hubspace-platform#readme",
@@ -58,30 +58,33 @@
     "light",
     "fan",
     "outlet",
-    "switch"
+    "switch",
+    "water-timer",
+    "leak-sensor"
   ],
   "engines": {
-    "node": "^22 || ^24",
-    "homebridge": "^1.8.0 || ^2.0.0"
+    "node": "^22 || ^24 || ^26",
+    "homebridge": "^1.8.5 || ^2.0.0"
   },
   "dependencies": {
-    "axios": "^1.19.0"
+    "axios": "^1.20.0"
   },
   "devDependencies": {
     "@types/jest": "^30.0.0",
-    "@types/node": "^20.19.39",
-    "@typescript-eslint/eslint-plugin": "^8.67.0",
-    "@typescript-eslint/parser": "^8.67.0",
+    "@types/node": "^26.6.11",
+    "@typescript-eslint/eslint-plugin": "^8.74.0",
+    "@typescript-eslint/parser": "^8.74.0",
     "eslint": "^8.57.0",
-    "homebridge": "^2.3.1",
-    "jest": "^30.4.2",
-    "ts-jest": "^29.4.12",
+    "homebridge": "^2.5.1",
+    "jest": "^30.5.2",
+    "ts-jest": "^29.4.15",
     "typescript": "5.9.3"
   },
   "overrides": {
-    "js-yaml": "^4.3.1",
+    "follow-redirects": "^1.16.3",
+    "js-yaml": "^4.3.2",
     "@istanbuljs/load-nyc-config": {
-      "js-yaml": "^3.15.1"
+      "js-yaml": "^3.15.2"
     },
     "@babel/core": "^7.29.6"
   },
@@ -111,6 +114,7 @@
     "changelog": "CHANGELOG.md"
   },
   "allowScripts": {
+    "@parcel/watcher@2.6.0": true,
     "fsevents@2.3.3": true,
     "unrs-resolver@1.12.2": true
   }

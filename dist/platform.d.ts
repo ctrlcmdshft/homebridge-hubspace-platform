@@ -1,4 +1,4 @@
-import { API, DynamicPlatformPlugin, Logger, PlatformAccessory, PlatformConfig, Service, Characteristic } from 'homebridge';
+import type { API, DynamicPlatformPlugin, Logger, PlatformAccessory, PlatformConfig, Service, Characteristic } from 'homebridge';
 import { HubspaceClient } from './hubspace-client';
 export declare class HubspacePlatform implements DynamicPlatformPlugin {
     readonly log: Logger;
@@ -12,6 +12,7 @@ export declare class HubspacePlatform implements DynamicPlatformPlugin {
     readonly verbose: boolean;
     readonly exposeStatusFault: boolean;
     readonly invertOutletStatus: boolean;
+    readonly rainDelayDays: number | undefined;
     private readonly configured;
     private pollTimer;
     private consecutiveFailCycles;

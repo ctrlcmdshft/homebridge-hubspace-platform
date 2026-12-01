@@ -75,6 +75,13 @@
         "default": false,
         "description": "Invert the reported on/off state for outlets and plugs. Enable if your outlet appears on in HomeKit when it is physically off."
       },
+      "rainDelayDays": {
+        "title": "Rain Delay Duration (days, optional)",
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 15,
+        "description": "Optional. Enter 1–15 days to set the duration used when Rain Delay is enabled from HomeKit. Leave blank to choose the duration in Hubspace; the plugin will reuse the most recent Hubspace selection, or two days if none has been reported."
+      },
       "disableConclave": {
         "title": "Disable Conclave Push",
         "type": "boolean",
@@ -114,6 +121,11 @@
         "exposeMasterPowerSwitch",
         "exposeStatusFault",
         "invertOutletStatus",
+        {
+          "key": "rainDelayDays",
+          "type": "number",
+          "placeholder": "Leave blank to use Hubspace"
+        },
         "excludedDevices"
       ]
     },

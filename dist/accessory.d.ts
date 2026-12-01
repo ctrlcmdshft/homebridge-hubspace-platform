@@ -1,4 +1,4 @@
-import { PlatformAccessory, CharacteristicValue, Logger } from 'homebridge';
+import type { PlatformAccessory, CharacteristicValue, Logger } from 'homebridge';
 import type { HubspacePlatform } from './platform';
 import { HubspaceDevice, DeviceStateValue, HubspaceAccessoryContext } from './types';
 export declare abstract class BaseHubspaceAccessory {
@@ -159,6 +159,36 @@ export declare class LandscapeTransformerAccessory extends BaseHubspaceAccessory
     private setZonePower;
     protected pushCharacteristics(): void;
 }
+export declare class WaterTimerAccessory extends BaseHubspaceAccessory {
+    private valveSvcs;
+    private batterySvc;
+    private rainDelaySvc;
+    private selectedDurations;
+    private activeStartedAt;
+    private activeDurations;
+    private rainDelayTarget;
+    private rainDelayConfirmAfter;
+    private rainDelayTargetExpires;
+    private rainDelayDurationSeconds;
+    private get spigotInstances();
+    protected setupServices(): void;
+    private isSpigotOn;
+    private getSpigotActive;
+    private getSpigotInUse;
+    private setSpigotActive;
+    private getMaxDurationSeconds;
+    private getInitialDurationSeconds;
+    private getSelectedDuration;
+    private setSelectedDuration;
+    private syncActiveTiming;
+    private getRemainingDuration;
+    private getRainDelayActive;
+    private getReportedRainDelayDurationSeconds;
+    private setRainDelayActive;
+    private getBatteryLevel;
+    private getStatusLowBattery;
+    protected pushCharacteristics(): void;
+}
 export declare class DoorLockAccessory extends BaseHubspaceAccessory {
     private lockSvc;
     private batterySvc;
@@ -168,6 +198,16 @@ export declare class DoorLockAccessory extends BaseHubspaceAccessory {
     private setLockTargetState;
     private isLockedValue;
     private isUnlockedValue;
+    private getBatteryLevel;
+    private getStatusLowBattery;
+    protected pushCharacteristics(): void;
+}
+export declare class WaterLeakSensorAccessory extends BaseHubspaceAccessory {
+    private leakSvc;
+    private batterySvc;
+    protected readonly availableOffline = false;
+    protected setupServices(): void;
+    private getLeakDetected;
     private getBatteryLevel;
     private getStatusLowBattery;
     protected pushCharacteristics(): void;

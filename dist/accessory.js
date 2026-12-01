@@ -1,6 +1,6 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.DoorLockAccessory = exports.LandscapeTransformerAccessory = exports.PortableAcAccessory = exports.MultiOutletAccessory = exports.OutletAccessory = exports.FanAccessory = exports.LightAccessory = exports.BaseHubspaceAccessory = void 0;
+exports.WaterLeakSensorAccessory = exports.DoorLockAccessory = exports.WaterTimerAccessory = exports.LandscapeTransformerAccessory = exports.PortableAcAccessory = exports.MultiOutletAccessory = exports.OutletAccessory = exports.FanAccessory = exports.LightAccessory = exports.BaseHubspaceAccessory = void 0;
 exports.createAccessory = createAccessory;
 const axios_1 = require("axios");
 const types_1 = require("./types");
@@ -88,7 +88,7 @@ class BaseHubspaceAccessory {
         }
     }
     get noResponse() {
-        return new this.platform.api.hap.HapStatusError(-70402);
+        return new this.platform.api.hap.HapStatusError(this.platform.api.hap.HAPStatus.SERVICE_COMMUNICATION_FAILURE);
     }
     getStatusFault() {
         if (this.offline)
@@ -483,13 +483,13 @@ exports.LightAccessory = LightAccessory;
 class FanAccessory extends BaseHubspaceAccessory {
     cbAcc = null;
     mpAcc = null;
-    rememberedFanSpeedValue = null;
-    restoreFanSpeedValue = null;
-    restoreFanSpeedTimer = null;
-    suppressTurnOnSpeedPercent = null;
-    suppressTurnOnSpeedTimer = null;
     setupServices() {
         this.lightSvc = null;
+        this.rememberedFanSpeedValue = null;
+        this.restoreFanSpeedValue = null;
+        this.restoreFanSpeedTimer = null;
+        this.suppressTurnOnSpeedPercent = null;
+        this.suppressTurnOnSpeedTimer = null;
         this.fanSvc =
             this.accessory.getService(this.platform.Service.Fanv2) ??
                 this.accessory.addService(this.platform.Service.Fanv2, this.device.friendlyName);
@@ -502,6 +502,12 @@ class FanAccessory extends BaseHubspaceAccessory {
         })
             .onSet((v) => { void this.setFanActive(v, fanPower?.functionInstance); });
         if (this.findValue(types_1.FC.FAN_SPEED)) {
+            const context = this.accessory.context;
+            const persistedSpeed = context.rememberedFanSpeed;
+            if ((typeof persistedSpeed === 'string' || typeof persistedSpeed === 'number')
+                && (0, utils_1.hubspeedToPercent)(String(persistedSpeed)) > 0) {
+                this.rememberedFanSpeedValue = persistedSpeed;
+            }
             this.rememberCurrentFanSpeed();
             const speedStep = this.getFanSpeedStep();
             this.fanSvc.getCharacteristic(this.platform.Characteristic.RotationSpeed)
@@ -691,13 +697,21 @@ class FanAccessory extends BaseHubspaceAccessory {
     }
     rememberCurrentFanSpeed() {
         const current = this.findValue(types_1.FC.FAN_SPEED);
-        if (current) {
-            this.rememberFanSpeed(current.value);
+        if (current
+            && (this.getFanActive() === this.platform.Characteristic.Active.ACTIVE
+                || this.rememberedFanSpeedValue === null)) {
+            this.rememberFanSpeed(current.value, false);
         }
     }
-    rememberFanSpeed(value) {
+    rememberFanSpeed(value, persist = true) {
         if ((0, utils_1.hubspeedToPercent)(String(value)) > 0) {
+            const changed = String(this.rememberedFanSpeedValue) !== String(value);
             this.rememberedFanSpeedValue = value;
+            const context = this.accessory.context;
+            context.rememberedFanSpeed = value;
+            if (persist && changed) {
+                this.platform.api.updatePlatformAccessories([this.accessory]);
+            }
         }
     }
     buildRememberedFanSpeedPatch() {
@@ -1250,6 +1264,283 @@ class LandscapeTransformerAccessory extends BaseHubspaceAccessory {
     }
 }
 exports.LandscapeTransformerAccessory = LandscapeTransformerAccessory;
+class WaterTimerAccessory extends BaseHubspaceAccessory {
+    get spigotInstances() {
+        const instances = [];
+        for (const [, v] of this.stateMap) {
+            if (v.functionClass === types_1.FC.TOGGLE && /^spigot-\d+$/.test(v.functionInstance ?? '')) {
+                instances.push(v.functionInstance);
+            }
+        }
+        return instances.sort((a, b) => Number(a.split('-')[1]) - Number(b.split('-')[1]));
+    }
+    setupServices() {
+        this.valveSvcs = new Map();
+        this.selectedDurations = new Map();
+        this.activeStartedAt = new Map();
+        this.activeDurations = new Map();
+        this.rainDelayTarget = null;
+        this.rainDelayConfirmAfter = 0;
+        this.rainDelayTargetExpires = 0;
+        this.rainDelayDurationSeconds = this.platform.rainDelayDays !== undefined
+            ? this.platform.rainDelayDays * 24 * 60 * 60
+            : this.getReportedRainDelayDurationSeconds() ?? (48 * 60 * 60);
+        for (const instance of this.spigotInstances) {
+            const label = instance.replace(/^spigot-(\d+)$/, `${this.device.friendlyName} Spigot $1`);
+            const existingSvc = this.accessory.services.find((s) => s.subtype === instance);
+            const svc = existingSvc ?? this.accessory.addService(this.platform.Service.Valve, label, instance);
+            if (!existingSvc) {
+                svc.setCharacteristic(this.platform.Characteristic.Name, label);
+                svc.setCharacteristic(this.platform.Characteristic.ConfiguredName, label);
+            }
+            svc.getCharacteristic(this.platform.Characteristic.Active)
+                .onGet(() => {
+                if (this.offline)
+                    throw this.noResponse;
+                return this.getSpigotActive(instance);
+            })
+                .onSet((v) => { void this.setSpigotActive(instance, v); });
+            svc.getCharacteristic(this.platform.Characteristic.InUse)
+                .onGet(() => {
+                if (this.offline)
+                    throw this.noResponse;
+                return this.getSpigotInUse(instance);
+            });
+            const maxDuration = this.getMaxDurationSeconds(instance);
+            this.selectedDurations.set(instance, this.getInitialDurationSeconds(instance));
+            svc.addOptionalCharacteristic(this.platform.Characteristic.SetDuration);
+            svc.getCharacteristic(this.platform.Characteristic.SetDuration)
+                .setProps({ minValue: 60, maxValue: maxDuration, minStep: 60 })
+                .onGet(() => this.getSelectedDuration(instance))
+                .onSet((v) => this.setSelectedDuration(instance, Number(v)));
+            svc.addOptionalCharacteristic(this.platform.Characteristic.RemainingDuration);
+            svc.getCharacteristic(this.platform.Characteristic.RemainingDuration)
+                .onGet(() => {
+                if (this.offline)
+                    throw this.noResponse;
+                return this.getRemainingDuration(instance);
+            });
+            svc.setCharacteristic(this.platform.Characteristic.ValveType, this.platform.Characteristic.ValveType.IRRIGATION);
+            svc.addOptionalCharacteristic(this.platform.Characteristic.StatusFault);
+            svc.getCharacteristic(this.platform.Characteristic.StatusFault)
+                .onGet(() => this.getStatusFault());
+            this.valveSvcs.set(instance, svc);
+        }
+        this.rainDelaySvc = null;
+        if (this.findValue(types_1.FC.SCHEDULE_PAUSE, 'active')) {
+            const subtype = 'rain-delay';
+            const label = `${this.device.friendlyName} Rain Delay`;
+            const existingSvc = this.accessory.services.find((s) => s.subtype === subtype);
+            this.rainDelaySvc = existingSvc ??
+                this.accessory.addService(this.platform.Service.Switch, label, subtype);
+            if (!existingSvc) {
+                this.rainDelaySvc.setCharacteristic(this.platform.Characteristic.Name, label);
+                this.rainDelaySvc.setCharacteristic(this.platform.Characteristic.ConfiguredName, label);
+            }
+            this.rainDelaySvc.getCharacteristic(this.platform.Characteristic.On)
+                .onGet(() => {
+                if (this.offline)
+                    throw this.noResponse;
+                return this.getRainDelayActive();
+            })
+                .onSet((v) => { void this.setRainDelayActive(v); });
+        }
+        this.batterySvc = null;
+        if (this.findValue(types_1.FC.BATTERY_LEVEL)) {
+            this.batterySvc =
+                this.accessory.getService(this.platform.Service.Battery) ??
+                    this.accessory.addService(this.platform.Service.Battery, `${this.device.friendlyName} Battery`);
+            this.batterySvc.getCharacteristic(this.platform.Characteristic.BatteryLevel)
+                .onGet(() => {
+                if (this.offline)
+                    throw this.noResponse;
+                return this.getBatteryLevel();
+            });
+            this.batterySvc.getCharacteristic(this.platform.Characteristic.StatusLowBattery)
+                .onGet(() => {
+                if (this.offline)
+                    throw this.noResponse;
+                return this.getStatusLowBattery();
+            });
+        }
+    }
+    isSpigotOn(instance) {
+        const value = this.findValue(types_1.FC.TOGGLE, instance)?.value;
+        return value === 'on' || value === true || value === 1;
+    }
+    getSpigotActive(instance) {
+        return this.isSpigotOn(instance)
+            ? this.platform.Characteristic.Active.ACTIVE
+            : this.platform.Characteristic.Active.INACTIVE;
+    }
+    getSpigotInUse(instance) {
+        return this.isSpigotOn(instance)
+            ? this.platform.Characteristic.InUse.IN_USE
+            : this.platform.Characteristic.InUse.NOT_IN_USE;
+    }
+    async setSpigotActive(instance, hkActive) {
+        const on = hkActive === this.platform.Characteristic.Active.ACTIVE;
+        const patches = [];
+        if (on) {
+            patches.push(this.buildPatch(types_1.FC.TIMER, this.getSelectedDuration(instance) / 60, instance));
+        }
+        patches.push(this.buildPatch(types_1.FC.TOGGLE, on ? 'on' : 'off', instance));
+        this.setDeviceValues(patches);
+    }
+    getMaxDurationSeconds(instance) {
+        const minutes = Number(this.findValue(types_1.FC.MAX_ON_TIME, instance)?.value);
+        return Number.isFinite(minutes) && minutes > 0 ? Math.round(minutes * 60) : 7200;
+    }
+    getInitialDurationSeconds(instance) {
+        const context = this.accessory.context;
+        const persisted = Number(context.waterTimerDurations?.[instance]);
+        const minutes = Number(this.findValue(types_1.FC.TIMER, instance)?.value);
+        const reported = Number.isFinite(minutes) && minutes > 0 ? Math.round(minutes * 60) : null;
+        const seconds = Number.isFinite(persisted) && persisted > 0 ? persisted : reported ?? 60;
+        return Math.min(this.getMaxDurationSeconds(instance), Math.max(60, seconds));
+    }
+    getSelectedDuration(instance) {
+        return this.selectedDurations.get(instance) ?? this.getInitialDurationSeconds(instance);
+    }
+    setSelectedDuration(instance, seconds) {
+        const rounded = Math.round(seconds / 60) * 60;
+        const selected = Math.min(this.getMaxDurationSeconds(instance), Math.max(60, rounded));
+        this.selectedDurations.set(instance, selected);
+        const context = this.accessory.context;
+        context.waterTimerDurations = { ...context.waterTimerDurations, [instance]: selected };
+        this.platform.api.updatePlatformAccessories([this.accessory]);
+    }
+    syncActiveTiming(instance) {
+        if (!this.isSpigotOn(instance)) {
+            this.activeStartedAt.delete(instance);
+            this.activeDurations.delete(instance);
+            return;
+        }
+        const timerMinutes = Number(this.findValue(types_1.FC.TIMER, instance)?.value);
+        const reportedSeconds = Number.isFinite(timerMinutes) && timerMinutes > 0
+            ? Math.round(timerMinutes * 60)
+            : 0;
+        const currentDuration = this.activeDurations.get(instance) ?? 0;
+        if (!this.activeStartedAt.has(instance) || reportedSeconds > currentDuration) {
+            const duration = reportedSeconds || this.getSelectedDuration(instance);
+            this.activeStartedAt.set(instance, Date.now());
+            this.activeDurations.set(instance, duration);
+            if (reportedSeconds > 0) {
+                this.setSelectedDuration(instance, reportedSeconds);
+            }
+        }
+    }
+    getRemainingDuration(instance) {
+        this.syncActiveTiming(instance);
+        if (!this.isSpigotOn(instance))
+            return 0;
+        const startedAt = this.activeStartedAt.get(instance) ?? Date.now();
+        const duration = this.activeDurations.get(instance) ?? this.getSelectedDuration(instance);
+        return Math.max(0, duration - Math.floor((Date.now() - startedAt) / 1000));
+    }
+    getRainDelayActive() {
+        const reportedDuration = this.getReportedRainDelayDurationSeconds();
+        if (this.platform.rainDelayDays === undefined && reportedDuration !== null) {
+            this.rainDelayDurationSeconds = reportedDuration;
+        }
+        const value = this.findValue(types_1.FC.SCHEDULE_PAUSE, 'active')?.value;
+        const reported = value === 'on' || value === true || value === 1;
+        if (this.rainDelayTarget === null)
+            return reported;
+        const now = Date.now();
+        if (now >= this.rainDelayConfirmAfter && reported === this.rainDelayTarget) {
+            this.rainDelayTarget = null;
+            return reported;
+        }
+        if (now < this.rainDelayTargetExpires)
+            return this.rainDelayTarget;
+        this.rainDelayTarget = null;
+        return reported;
+    }
+    getReportedRainDelayDurationSeconds() {
+        const value = this.findValue(types_1.FC.SCHEDULE_PAUSE, 'rain-delay')?.value;
+        if (typeof value !== 'object' || value === null)
+            return null;
+        const wrapper = value['schedule-pause-time-array'];
+        if (typeof wrapper !== 'object' || wrapper === null)
+            return null;
+        const entries = wrapper['schedulePauseTimeArray'];
+        if (!Array.isArray(entries) || entries.length === 0)
+            return null;
+        const entry = entries[0];
+        if (typeof entry !== 'object' || entry === null)
+            return null;
+        const rainDelay = entry;
+        const startTime = Number(rainDelay['startTime']);
+        const endTime = Number(rainDelay['endTime']);
+        if (!Number.isFinite(startTime) || !Number.isFinite(endTime) || endTime <= startTime)
+            return null;
+        return endTime - startTime;
+    }
+    async setRainDelayActive(on) {
+        const nowMs = Date.now();
+        this.rainDelayTarget = on;
+        this.rainDelayConfirmAfter = nowMs + 2000;
+        this.rainDelayTargetExpires = nowMs + 90000;
+        const nowSeconds = Math.floor(nowMs / 1000);
+        const schedulePauseTimeArray = on
+            ? [{
+                    flags: 0,
+                    startTime: nowSeconds,
+                    endTime: nowSeconds + this.rainDelayDurationSeconds,
+                    version: 0,
+                }]
+            : [];
+        this.setDeviceValues([
+            this.buildPatch(types_1.FC.SCHEDULE_PAUSE, {
+                'schedule-pause-time-array': { schedulePauseTimeArray },
+            }, 'rain-delay'),
+            this.buildPatch(types_1.FC.SCHEDULE_PAUSE, on ? 'on' : 'off', 'active'),
+        ]);
+    }
+    getBatteryLevel() {
+        const level = Math.round(Number(this.findValue(types_1.FC.BATTERY_LEVEL)?.value));
+        return Number.isFinite(level) ? Math.min(100, Math.max(0, level)) : 100;
+    }
+    getStatusLowBattery() {
+        return this.getBatteryLevel() <= 20
+            ? this.platform.Characteristic.StatusLowBattery.BATTERY_LEVEL_LOW
+            : this.platform.Characteristic.StatusLowBattery.BATTERY_LEVEL_NORMAL;
+    }
+    pushCharacteristics() {
+        for (const [instance, svc] of this.valveSvcs) {
+            this.syncActiveTiming(instance);
+            svc.updateCharacteristic(this.platform.Characteristic.StatusFault, this.getStatusFault());
+            if (this.offline) {
+                svc.updateCharacteristic(this.platform.Characteristic.Active, this.noResponse);
+                svc.updateCharacteristic(this.platform.Characteristic.InUse, this.noResponse);
+                svc.updateCharacteristic(this.platform.Characteristic.RemainingDuration, this.noResponse);
+                continue;
+            }
+            svc.updateCharacteristic(this.platform.Characteristic.Active, this.getSpigotActive(instance));
+            svc.updateCharacteristic(this.platform.Characteristic.InUse, this.getSpigotInUse(instance));
+            svc.updateCharacteristic(this.platform.Characteristic.SetDuration, this.getSelectedDuration(instance));
+            svc.updateCharacteristic(this.platform.Characteristic.RemainingDuration, this.getRemainingDuration(instance));
+        }
+        if (this.rainDelaySvc) {
+            if (this.offline) {
+                this.rainDelaySvc.updateCharacteristic(this.platform.Characteristic.On, this.noResponse);
+            }
+            else {
+                this.rainDelaySvc.updateCharacteristic(this.platform.Characteristic.On, this.getRainDelayActive());
+            }
+        }
+        if (this.batterySvc) {
+            if (this.offline) {
+                this.batterySvc.updateCharacteristic(this.platform.Characteristic.BatteryLevel, this.noResponse);
+                return;
+            }
+            this.batterySvc.updateCharacteristic(this.platform.Characteristic.BatteryLevel, this.getBatteryLevel());
+            this.batterySvc.updateCharacteristic(this.platform.Characteristic.StatusLowBattery, this.getStatusLowBattery());
+        }
+    }
+}
+exports.WaterTimerAccessory = WaterTimerAccessory;
 class DoorLockAccessory extends BaseHubspaceAccessory {
     setupServices() {
         this.lockSvc =
@@ -1349,6 +1640,77 @@ class DoorLockAccessory extends BaseHubspaceAccessory {
     }
 }
 exports.DoorLockAccessory = DoorLockAccessory;
+class WaterLeakSensorAccessory extends BaseHubspaceAccessory {
+    availableOffline = false;
+    setupServices() {
+        this.leakSvc =
+            this.accessory.getService(this.platform.Service.LeakSensor) ??
+                this.accessory.addService(this.platform.Service.LeakSensor, this.device.friendlyName);
+        this.leakSvc.getCharacteristic(this.platform.Characteristic.LeakDetected)
+            .onGet(() => {
+            if (this.offline)
+                throw this.noResponse;
+            return this.getLeakDetected();
+        });
+        this.leakSvc.addOptionalCharacteristic(this.platform.Characteristic.StatusFault);
+        this.leakSvc.getCharacteristic(this.platform.Characteristic.StatusFault)
+            .onGet(() => this.getStatusFault());
+        this.batterySvc = null;
+        if (this.findValue(types_1.FC.BATTERY_LEVEL)) {
+            this.batterySvc =
+                this.accessory.getService(this.platform.Service.Battery) ??
+                    this.accessory.addService(this.platform.Service.Battery, `${this.device.friendlyName} Battery`);
+            this.batterySvc.getCharacteristic(this.platform.Characteristic.BatteryLevel)
+                .onGet(() => {
+                if (this.offline)
+                    throw this.noResponse;
+                return this.getBatteryLevel();
+            });
+            this.batterySvc.getCharacteristic(this.platform.Characteristic.StatusLowBattery)
+                .onGet(() => {
+                if (this.offline)
+                    throw this.noResponse;
+                return this.getStatusLowBattery();
+            });
+        }
+    }
+    getLeakDetected() {
+        const value = this.findValue(types_1.FC.WATER_DETECTED)?.value;
+        const detected = value === true
+            || value === 1
+            || ['water-detected', 'detected', 'wet', 'leak', 'alarm', 'active', 'on']
+                .includes(String(value ?? '').toLowerCase());
+        return detected
+            ? this.platform.Characteristic.LeakDetected.LEAK_DETECTED
+            : this.platform.Characteristic.LeakDetected.LEAK_NOT_DETECTED;
+    }
+    getBatteryLevel() {
+        const value = this.findValue(types_1.FC.BATTERY_LEVEL)?.value;
+        const level = Math.round(Number(value));
+        if (!Number.isFinite(level))
+            return 100;
+        return Math.min(100, Math.max(0, level));
+    }
+    getStatusLowBattery() {
+        return this.getBatteryLevel() <= 20
+            ? this.platform.Characteristic.StatusLowBattery.BATTERY_LEVEL_LOW
+            : this.platform.Characteristic.StatusLowBattery.BATTERY_LEVEL_NORMAL;
+    }
+    pushCharacteristics() {
+        this.leakSvc.updateCharacteristic(this.platform.Characteristic.StatusFault, this.getStatusFault());
+        if (this.offline) {
+            this.leakSvc.updateCharacteristic(this.platform.Characteristic.LeakDetected, this.noResponse);
+            this.batterySvc?.updateCharacteristic(this.platform.Characteristic.BatteryLevel, this.noResponse);
+            return;
+        }
+        this.leakSvc.updateCharacteristic(this.platform.Characteristic.LeakDetected, this.getLeakDetected());
+        if (this.batterySvc) {
+            this.batterySvc.updateCharacteristic(this.platform.Characteristic.BatteryLevel, this.getBatteryLevel());
+            this.batterySvc.updateCharacteristic(this.platform.Characteristic.StatusLowBattery, this.getStatusLowBattery());
+        }
+    }
+}
+exports.WaterLeakSensorAccessory = WaterLeakSensorAccessory;
 function createAccessory(platform, pAccessory, device) {
     const cls = device.deviceClass.toLowerCase();
     if (cls === 'light') {
@@ -1372,6 +1734,12 @@ function createAccessory(platform, pAccessory, device) {
     }
     if (cls === 'door-lock') {
         return new DoorLockAccessory(platform, pAccessory, device);
+    }
+    if (cls === 'water-leak-sensor') {
+        return new WaterLeakSensorAccessory(platform, pAccessory, device);
+    }
+    if (cls === 'water-timer') {
+        return new WaterTimerAccessory(platform, pAccessory, device);
     }
     platform.log.warn(`Unsupported deviceClass "${device.deviceClass}" for "${device.friendlyName}" — skipping.`);
     return null;

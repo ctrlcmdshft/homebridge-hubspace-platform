@@ -5,7 +5,7 @@ import * as tls from 'tls';
 import * as zlib from 'zlib';
 import * as crypto from 'crypto';
 import { EventEmitter } from 'events';
-import { Logger } from 'homebridge';
+import type { Logger } from 'homebridge';
 import { createLogger, parseKelvin } from './utils';
 import {
   AuthTokens,

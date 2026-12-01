@@ -26,6 +26,8 @@ export interface HubspaceConfig {
   disableConclave?: boolean;
   /** Invert outlet/plug on-state (for devices that report state backwards; default false). */
   invertOutletStatus?: boolean;
+  /** Rain-delay duration used by water timers when enabled from HomeKit. */
+  rainDelayDays?: number;
   /** Comma-separated friendly names of devices to skip during discovery (e.g. "Ceiling Light, Bulb"). */
   excludedDevices?: string;
 }
@@ -131,6 +133,10 @@ export interface HubspaceAccessoryContext {
   model?: string;
   /** Set on companion accessories (e.g. Comfort Breeze) — skip in handler restore. */
   companionFor?: string;
+  /** Last HomeKit watering duration selected for each water-timer spigot, in seconds. */
+  waterTimerDurations?: Record<string, number>;
+  /** Last non-zero fan speed reported or selected, in Hubspace's native format. */
+  rememberedFanSpeed?: string | number;
 }
 
 // ─── Supported device classes ─────────────────────────────────────────────────
@@ -145,6 +151,8 @@ export const SUPPORTED_DEVICE_CLASSES = new Set([
   'portable-air-conditioner',
   'landscape-transformer',
   'door-lock',
+  'water-leak-sensor',
+  'water-timer',
 ]);
 
 // ─── Function class constants (Hubspace / Afero capability names) ─────────────
@@ -163,6 +171,10 @@ export const FC = {
   OVERLOAD_STATE: 'overload-state',
   LOCK_CONTROL: 'lock-control',
   BATTERY_LEVEL: 'battery-level',
+  WATER_DETECTED: 'water-detected',
+  TIMER: 'timer',
+  MAX_ON_TIME: 'max-on-time',
+  SCHEDULE_PAUSE: 'schedule-pause',
 } as const;
 
 export type FunctionClass = (typeof FC)[keyof typeof FC];

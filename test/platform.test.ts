@@ -59,6 +59,9 @@ function makeApi() {
         Outlet: 'Outlet',
         Switch: 'Switch',
         HeaterCooler: 'HeaterCooler',
+        LeakSensor: 'LeakSensor',
+        Battery: 'Battery',
+        Valve: 'Valve',
       },
       Characteristic: {
         Manufacturer: 'Manufacturer',
@@ -78,6 +81,14 @@ function makeApi() {
         TargetHeaterCoolerState: { AUTO: 0, HEAT: 1, COOL: 2 },
         CurrentTemperature: 'CurrentTemperature',
         CoolingThresholdTemperature: 'CoolingThresholdTemperature',
+        LeakDetected: { LEAK_NOT_DETECTED: 0, LEAK_DETECTED: 1 },
+        BatteryLevel: 'BatteryLevel',
+        StatusLowBattery: { BATTERY_LEVEL_NORMAL: 0, BATTERY_LEVEL_LOW: 1 },
+        InUse: { NOT_IN_USE: 0, IN_USE: 1 },
+        ValveType: { GENERIC_VALVE: 0, IRRIGATION: 1, SHOWER_HEAD: 2, WATER_FAUCET: 3 },
+        SetDuration: 'SetDuration',
+        RemainingDuration: 'RemainingDuration',
+        ConfiguredName: 'ConfiguredName',
       },
       uuid: { generate: jest.fn((seed: string) => `uuid-${seed}`) },
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -315,5 +326,72 @@ describe('HubspacePlatform discoverDevices — excludedDevices', () => {
 
     expect(log.warn).toHaveBeenCalledWith(expect.stringContaining('Unsupported deviceClass "security-system-keypad"'));
     expect(registerPlatformAccessories).not.toHaveBeenCalled();
+  });
+
+  it('registers water leak sensors as supported devices', async () => {
+    const { platform, registerPlatformAccessories } = makePlatform();
+
+    await discover(platform, [
+      makeDevice({
+        id: 'leak-1',
+        friendlyName: 'Water Leak Sensor',
+        deviceClass: 'water-leak-sensor',
+        values: [
+          { functionClass: 'water-detected', functionInstance: 'default', value: 'normal' },
+          { functionClass: 'battery-level', functionInstance: 'default', value: 100 },
+        ],
+      }),
+    ]);
+
+    expect(registerPlatformAccessories).toHaveBeenCalledTimes(1);
+  });
+
+  it('registers water timers as supported devices', async () => {
+    const { platform, registerPlatformAccessories } = makePlatform();
+
+    await discover(platform, [
+      makeDevice({
+        id: 'timer-1',
+        friendlyName: 'Water Timer',
+        deviceClass: 'water-timer',
+        values: [
+          { functionClass: 'toggle', functionInstance: 'spigot-1', value: 'off' },
+          { functionClass: 'toggle', functionInstance: 'spigot-2', value: 'off' },
+          { functionClass: 'battery-level', functionInstance: undefined, value: 60 },
+        ],
+      }),
+    ]);
+
+    expect(registerPlatformAccessories).toHaveBeenCalledTimes(1);
+  });
+
+  it('preserves cached water-timer preferences while refreshing device metadata', async () => {
+    const { platform, registerPlatformAccessories } = makePlatform();
+    const cached = new (platform.api.platformAccessory as any)('Water Timer', 'uuid-timer-1');
+    cached.context = {
+      deviceId: 'timer-1',
+      waterTimerDurations: { 'spigot-1': 300 },
+    };
+    platform.configureAccessory(cached);
+
+    await discover(platform, [
+      makeDevice({
+        id: 'timer-1',
+        friendlyName: 'Water Timer',
+        deviceClass: 'water-timer',
+        values: [
+          { functionClass: 'toggle', functionInstance: 'spigot-1', value: 'off' },
+        ],
+      }),
+    ]);
+
+    expect(cached.context.waterTimerDurations).toEqual({ 'spigot-1': 300 });
+    expect(cached.context.friendlyName).toBe('Water Timer');
+    expect(registerPlatformAccessories).not.toHaveBeenCalled();
+  });
+
+  it('accepts rain-delay durations through 15 days and clamps larger values', () => {
+    expect(makePlatform({ rainDelayDays: 15 }).platform.rainDelayDays).toBe(15);
+    expect(makePlatform({ rainDelayDays: 30 }).platform.rainDelayDays).toBe(15);
   });
 });
