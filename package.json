@@ -1,7 +1,7 @@
 {
   "name": "homebridge-hubspace-platform",
   "displayName": "Homebridge Hubspace Platform",
-  "version": "2.1.8",
+  "version": "2.1.9",
   "description": "Homebridge platform plugin for Hubspace smart home devices (Home Depot / Afero cloud). Supports lights, fans, outlets, switches, ACs, locks, water timers, and leak sensors.",
   "license": "MIT",
   "author": "ctrlcmdshft",

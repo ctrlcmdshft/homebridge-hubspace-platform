@@ -12,6 +12,7 @@ export declare class HubspacePlatform implements DynamicPlatformPlugin {
     readonly verbose: boolean;
     readonly exposeStatusFault: boolean;
     readonly invertOutletStatus: boolean;
+    readonly exposeEffectSwitches: boolean;
     readonly rainDelayDays: number | undefined;
     private readonly configured;
     private pollTimer;

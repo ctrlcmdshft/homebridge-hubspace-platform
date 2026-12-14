@@ -275,6 +275,10 @@ const PRIVATE_FIELDS = new Set([
       const val = typeof v.value === 'object' ? JSON.stringify(v.value) : String(v.value ?? '');
       console.log(`      ${v.functionClass}[${v.functionInstance ?? 'default'}] = ${val}`);
     }
+    console.log(`    definitions:`);
+    for (const fn of d.description?.functions ?? []) {
+      console.log(`      ${JSON.stringify(fn)}`);
+    }
     console.log();
   }
 

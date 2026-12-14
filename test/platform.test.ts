@@ -328,6 +328,38 @@ describe('HubspacePlatform discoverDevices — excludedDevices', () => {
     expect(registerPlatformAccessories).not.toHaveBeenCalled();
   });
 
+  it('logs state values and semantic definitions for unsupported devices in debug mode', async () => {
+    const { platform, log, registerPlatformAccessories } = makePlatform({ debug: true });
+    const definition = {
+      functionClass: 'temperature',
+      functionInstance: 'heat-setpoint',
+      type: 'number',
+      values: [{ range: { min: 50, max: 90, step: 1 } }],
+    };
+
+    await discover(platform, [
+      makeDevice({
+        id: 'thermostat-1',
+        friendlyName: 'Breakroom',
+        deviceClass: 'thermostat',
+        values: [{
+          functionClass: 'temperature',
+          functionInstance: 'current-temperature',
+          value: 72,
+        }],
+        semanticFunctions: [definition],
+      }),
+    ]);
+
+    expect(log.info).toHaveBeenCalledWith(
+      '  [debug] temperature[current-temperature]=72',
+    );
+    expect(log.info).toHaveBeenCalledWith(
+      `  [debug] definition=${JSON.stringify(definition)}`,
+    );
+    expect(registerPlatformAccessories).not.toHaveBeenCalled();
+  });
+
   it('registers water leak sensors as supported devices', async () => {
     const { platform, registerPlatformAccessories } = makePlatform();
 

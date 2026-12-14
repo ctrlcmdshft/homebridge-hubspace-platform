@@ -1,5 +1,35 @@
 # Changelog
 
+## [2.1.9] - 2026-12-14
+
+This release adds Smart Grand Duchess Christmas tree controls and improves dedicated white output for compatible lights, including Siri warm-white and cool-white commands.
+
+### Added
+
+- **Thermostat diagnostics** — debug logs for unsupported thermostats now include full state values and semantic capability definitions, including function instances, category choices, and numeric ranges needed to implement safe HomeKit controls.
+- **HomeKit color diagnostics** — debug logs now show the hue, saturation, brightness, light endpoint, and RGB/white routing selected for each HomeKit color command to identify warm-white and cool-white values safely.
+- **Smart Grand Duchess tree support** — preset brightness levels now map to the HomeKit brightness slider, and compatible lighting effects can be exposed as optional HomeKit switches using the device's advertised effect list.
+
+### Fixed
+
+- **Dedicated white output** — neutral white selections from HomeKit now switch compatible RGB+CCT lights to their brighter dedicated white channel instead of generating white with the RGB LEDs. RGB-only lights retain their existing behavior.
+- **Siri warm-white output** — Siri's warm-white color selection now uses the dedicated white channel at the matching warm color temperature instead of producing dimmer white through the RGB LEDs.
+- **Siri cool-white output** — Siri's cool-white color selection now uses the dedicated white channel at the matching cool color temperature instead of producing pale blue through the RGB LEDs.
+- **Accessory information length** — oversized model, manufacturer, serial number, and accessory names are kept within HomeKit's 64-character limit. Long comma-separated SKU lists use their first reported model.
+- **New service persistence** — services added for newly supported capabilities are saved after accessory setup while existing fan and water-timer preferences remain intact.
+
+### Thanks
+
+- Thanks to @baja06 for the original Grand Duchess tree support in pull request #45 and to @meltingice for hardware testing and the device-driven, opt-in improvements in pull request #46.
+
+### Notes
+
+- Some existing white favorites in Apple Home may still send saved RGB values. Recreate affected favorites using the color-temperature control.
+- Warm-white and cool-white routing recognizes narrow hue/saturation ranges observed in Siri commands. Manually selected colors within those same ranges also use the dedicated white channel on compatible lights; other colors remain RGB.
+- Thermostat changes add debug diagnostics only. HomeKit thermostat controls are not included in this release.
+
+---
+
 ## [2.1.8] - 2026-12-01
 
 This release adds community-tested support for Hubspace water timers, adds water-leak sensor support, improves login diagnostics, supports Node.js 26, and preserves fan and water-timer preferences across Homebridge restarts.

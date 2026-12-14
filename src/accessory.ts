@@ -26,6 +26,49 @@ type ColorTempCategory = {
   value: string | number;
 };
 
+type EffectOption = {
+  value: string;
+  label: string;
+};
+
+const BRIGHTNESS_PRESET_LEVELS: Record<string, number> = {
+  low: 33,
+  medium: 66,
+  high: 100,
+};
+
+const EFFECT_INSTANCE = 'preset';
+const EFFECT_SUBTYPE_PREFIX = 'effect-';
+const HIDDEN_EFFECTS = new Set(['demo-mcu']);
+const SIRI_WARM_WHITE_HUE = { min: 28, max: 34 };
+const SIRI_WARM_WHITE_SATURATION = { min: 30, max: 36 };
+const SIRI_WARM_WHITE_KELVIN = 2825;
+const SIRI_COOL_WHITE_HUE = { min: 204, max: 212 };
+const SIRI_COOL_WHITE_SATURATION = { min: 14, max: 20 };
+const SIRI_COOL_WHITE_KELVIN = 6200;
+const KNOWN_EFFECTS: readonly EffectOption[] = [
+  { value: 'steady-warm-white-mcu', label: 'Steady Warm White' },
+  { value: 'steady-multi-mcu', label: 'Steady Multicolor' },
+  { value: 'twinkle-warm-white-mcu', label: 'Twinkle Warm White' },
+  { value: 'slow-fade-warm-white-mcu', label: 'Slow Fade Warm White' },
+  { value: 'slow-fade-multi-mcu', label: 'Slow Fade Multicolor' },
+  { value: 'slow-color-variable-mcu', label: 'Slow Color Variable' },
+  { value: 'fast-flip-mcu', label: 'Fast Flip' },
+  { value: 'slow-flip-mcu', label: 'Slow Flip' },
+  { value: 'slow-fade-mcu', label: 'Slow Fade' },
+];
+
+function effectLabel(value: string): string {
+  const known = KNOWN_EFFECTS.find(effect => effect.value === value);
+  if (known) return known.label;
+  return value
+    .replace(/-mcu$/, '')
+    .split(/[-_ ]+/)
+    .filter(Boolean)
+    .map(part => part.charAt(0).toUpperCase() + part.slice(1))
+    .join(' ');
+}
+
 // ─── Base accessory ───────────────────────────────────────────────────────────
 
 export abstract class BaseHubspaceAccessory {
@@ -63,18 +106,23 @@ export abstract class BaseHubspaceAccessory {
     const info = this.accessory.getService(this.platform.Service.AccessoryInformation)
       ?? this.accessory.addService(this.platform.Service.AccessoryInformation);
 
+    const maxInfoLength = 64;
     const safeName = (s: string | undefined, fallback: string): string =>
-      (s?.trim().length ?? 0) > 1 ? s!.trim() : fallback;
+      ((s?.trim().length ?? 0) > 1 ? s!.trim() : fallback).slice(0, maxInfoLength);
+    const reportedModel = this.device.model?.trim();
+    const model = reportedModel && reportedModel.length > maxInfoLength && reportedModel.includes(',')
+      ? reportedModel.split(',')[0]
+      : reportedModel;
 
     info
       .setCharacteristic(this.platform.Characteristic.Manufacturer,
         safeName(this.device.manufacturerName, 'Hubspace'))
       .setCharacteristic(this.platform.Characteristic.Model,
-        safeName(this.device.model, this.device.typeId))
+        safeName(model, this.device.typeId))
       .setCharacteristic(this.platform.Characteristic.SerialNumber,
-        this.device.id)
+        safeName(this.device.id, this.device.id))
       .setCharacteristic(this.platform.Characteristic.Name,
-        this.device.friendlyName);
+        safeName(this.device.friendlyName, this.device.friendlyName));
   }
 
   // ── State map ─────────────────────────────────────────────────────────────────
@@ -346,13 +394,22 @@ export abstract class BaseHubspaceAccessory {
 
 export class LightAccessory extends BaseHubspaceAccessory {
   declare private svcs: Map<string | undefined, Service>;
+  declare private effects: EffectOption[];
+  declare private effectSvcs: Map<string, Service>;
   /** Tracks pending HomeKit hue/saturation by light endpoint so they can be combined. */
   private readonly pendingHue = new Map<string | undefined, number>();
   private readonly pendingSat = new Map<string | undefined, number>();
 
   private get lightInstances(): Array<string | undefined> {
     const instances = new Set<string>();
-    const endpointClasses: string[] = [FC.POWER, FC.BRIGHTNESS, FC.COLOR_TEMP, FC.COLOR_RGB, FC.COLOR_MODE];
+    const endpointClasses: string[] = [
+      FC.POWER,
+      FC.BRIGHTNESS,
+      FC.BRIGHTNESS_PRESETS,
+      FC.COLOR_TEMP,
+      FC.COLOR_RGB,
+      FC.COLOR_MODE,
+    ];
     for (const [, v] of this.stateMap) {
       if (!endpointClasses.includes(v.functionClass)) {
         continue;
@@ -388,7 +445,8 @@ export class LightAccessory extends BaseHubspaceAccessory {
         .onSet((v) => { void this.setPower(instance, v as boolean); });
 
       // Brightness.
-      if (this.findLightValue(FC.BRIGHTNESS, instance)) {
+      if (this.findLightValue(FC.BRIGHTNESS, instance) ||
+          this.findLightValue(FC.BRIGHTNESS_PRESETS, instance)) {
         svc.getCharacteristic(this.platform.Characteristic.Brightness)
           .onGet(() => {
             if (this.offline) throw this.noResponse;
@@ -432,6 +490,79 @@ export class LightAccessory extends BaseHubspaceAccessory {
         svc.getCharacteristic(this.platform.Characteristic.StatusFault)
           .onGet(() => this.getStatusFault());
       }
+    }
+
+    this.setupEffectSwitches(instances.length === 1 ? this.svcs.get(instances[0]) : undefined);
+  }
+
+  private advertisedEffects(): string[] {
+    const definition = this.device.semanticFunctions?.find(fn =>
+      fn.functionClass === FC.COLOR_SEQUENCE && fn.functionInstance === EFFECT_INSTANCE && fn.type === 'category');
+    return (definition?.values ?? [])
+      .map(value => value.name)
+      .filter((value): value is string => typeof value === 'string' && value.length > 0);
+  }
+
+  private availableEffects(): EffectOption[] {
+    if (!this.findValue(FC.COLOR_SEQUENCE, EFFECT_INSTANCE) || !this.findValue(FC.BRIGHTNESS_PRESETS)) {
+      return [];
+    }
+
+    const advertised = this.advertisedEffects();
+    const names = advertised.length > 0 ? advertised : KNOWN_EFFECTS.map(effect => effect.value);
+    const order = new Map(KNOWN_EFFECTS.map((effect, index) => [effect.value, index]));
+    return [...new Set(names)]
+      .filter(name => !HIDDEN_EFFECTS.has(name))
+      .sort((a, b) => (order.get(a) ?? order.size) - (order.get(b) ?? order.size))
+      .map(value => ({ value, label: effectLabel(value) }));
+  }
+
+  private setupEffectSwitches(lightSvc: Service | undefined): void {
+    this.effectSvcs = new Map();
+    this.effects = this.platform.exposeEffectSwitches ? this.availableEffects() : [];
+
+    if (!this.platform.exposeEffectSwitches || this.stateMap.size > 0) {
+      this.removeStaleEffectSwitches();
+    }
+    if (this.effects.length === 0) return;
+
+    lightSvc?.setPrimaryService(true);
+    for (const effect of this.effects) {
+      const subtype = `${EFFECT_SUBTYPE_PREFIX}${effect.value}`;
+      const name = `${this.device.friendlyName} ${effect.label}`;
+      let service = this.accessory.services.find(
+        (candidate: { subtype?: string }) => candidate.subtype === subtype,
+      ) as Service | undefined;
+      if (!service) {
+        service = this.accessory.addService(this.platform.Service.Switch, name, subtype);
+        service.addOptionalCharacteristic(this.platform.Characteristic.ConfiguredName);
+        service.setCharacteristic(this.platform.Characteristic.ConfiguredName, name);
+      }
+
+      service.getCharacteristic(this.platform.Characteristic.On)
+        .onGet(() => {
+          if (this.offline) throw this.noResponse;
+          return this.getSelectedEffect() === effect.value;
+        })
+        .onSet(value => {
+          if (value === true) {
+            this.setEffect(effect.value);
+          } else {
+            setTimeout(() => this.pushEffectCharacteristics(), 0);
+          }
+        });
+      this.effectSvcs.set(effect.value, service);
+    }
+  }
+
+  private removeStaleEffectSwitches(): void {
+    const keep = new Set(this.effects.map(effect => `${EFFECT_SUBTYPE_PREFIX}${effect.value}`));
+    const stale = this.accessory.services.filter(
+      (service: { subtype?: string }) =>
+        service.subtype?.startsWith(EFFECT_SUBTYPE_PREFIX) && !keep.has(service.subtype),
+    );
+    for (const service of stale) {
+      this.accessory.removeService(service as Service);
     }
   }
 
@@ -482,7 +613,14 @@ export class LightAccessory extends BaseHubspaceAccessory {
 
   private getBrightness(instance: string | undefined): CharacteristicValue {
     const v = this.findLightValue(FC.BRIGHTNESS, instance);
-    return v ? Math.round(Number(v.value)) : 100;
+    if (v) return Math.round(Number(v.value));
+    const preset = this.findLightValue(FC.BRIGHTNESS_PRESETS, instance)?.value;
+    return BRIGHTNESS_PRESET_LEVELS[String(preset).toLowerCase()] ?? 100;
+  }
+
+  private getSelectedEffect(): string | undefined {
+    const value = this.findValue(FC.COLOR_SEQUENCE, EFFECT_INSTANCE)?.value;
+    return typeof value === 'string' ? value : undefined;
   }
 
   private getColorTemp(instance: string | undefined): CharacteristicValue {
@@ -519,16 +657,57 @@ export class LightAccessory extends BaseHubspaceAccessory {
     const existingTimer = this.brightnessTimers.get(instance);
     if (existingTimer) clearTimeout(existingTimer);
     this.brightnessTimers.set(instance, setTimeout(async () => {
+      this.brightnessTimers.delete(instance);
       const rounded = Math.round(value);
+      const usesPresets = !this.findLightValue(FC.BRIGHTNESS, instance)
+        && this.findLightValue(FC.BRIGHTNESS_PRESETS, instance) !== undefined;
+
+      if (usesPresets && rounded <= 0) {
+        this.setDeviceValues([this.buildLightPatch(FC.POWER, 'off', instance)]);
+        return;
+      }
       const patches: Partial<DeviceStateValue>[] = [
-        this.buildLightPatch(FC.BRIGHTNESS, rounded, instance),
+        usesPresets
+          ? this.buildLightPatch(FC.BRIGHTNESS_PRESETS, this.brightnessToPreset(rounded), instance)
+          : this.buildLightPatch(FC.BRIGHTNESS, rounded, instance),
       ];
       if (rounded > 0 && !this.getPower(instance)) {
         patches.push(this.buildLightPatch(FC.POWER, 'on', instance));
       }
       this.setDeviceValues(patches);
-      this.brightnessTimers.delete(instance);
     }, 300));
+  }
+
+  private brightnessToPreset(value: number): string {
+    if (value <= 33) return 'low';
+    if (value <= 66) return 'medium';
+    return 'high';
+  }
+
+  private setEffect(effect: string): void {
+    const patches: Partial<DeviceStateValue>[] = [
+      this.buildPatch(FC.COLOR_SEQUENCE, effect, EFFECT_INSTANCE),
+    ];
+    if (this.findValue(FC.COLOR_MODE)) {
+      patches.push(this.buildPatch(FC.COLOR_MODE, 'sequence'));
+    }
+    if (!this.getPower(undefined)) {
+      patches.push(this.buildPatch(FC.POWER, 'on'));
+    }
+    this.setDeviceValues(patches);
+  }
+
+  private pushEffectCharacteristics(): void {
+    for (const [value, service] of this.effectSvcs) {
+      if (this.offline) {
+        service.updateCharacteristic(this.platform.Characteristic.On, this.noResponse);
+      } else {
+        service.updateCharacteristic(
+          this.platform.Characteristic.On,
+          this.getSelectedEffect() === value,
+        );
+      }
+    }
   }
 
   private readonly colorTempTimers = new Map<string | undefined, ReturnType<typeof setTimeout>>();
@@ -569,14 +748,51 @@ export class LightAccessory extends BaseHubspaceAccessory {
     this.flushColorTimers.set(instance, setTimeout(async () => {
       const h = this.pendingHue.get(instance) ?? this.getHue(instance) as number;
       const s = this.pendingSat.get(instance) ?? this.getSaturation(instance) as number;
+      const colorMode = this.findLightValue(FC.COLOR_MODE, instance);
+      const colorTemp = this.findLightValue(FC.COLOR_TEMP, instance);
+      const supportsDedicatedWhite = colorMode !== undefined && colorTemp !== undefined;
       const brightness = this.getBrightness(instance) as number;
-      const [r, g, b] = hsvToRgb(h, s, brightness);
+      const isSiriWarmWhite = supportsDedicatedWhite
+        && h >= SIRI_WARM_WHITE_HUE.min && h <= SIRI_WARM_WHITE_HUE.max
+        && s >= SIRI_WARM_WHITE_SATURATION.min && s <= SIRI_WARM_WHITE_SATURATION.max;
+      const isSiriCoolWhite = supportsDedicatedWhite
+        && h >= SIRI_COOL_WHITE_HUE.min && h <= SIRI_COOL_WHITE_HUE.max
+        && s >= SIRI_COOL_WHITE_SATURATION.min && s <= SIRI_COOL_WHITE_SATURATION.max;
+      const route = isSiriWarmWhite
+        ? 'warm-white'
+        : isSiriCoolWhite
+          ? 'cool-white'
+          : s === 0 && supportsDedicatedWhite ? 'white' : 'rgb';
+      if (this.platform.debug) {
+        this.log.info(
+          `HomeKit color selection for "${this.device.friendlyName}" ` +
+          `[${instance ?? 'default'}]: hue=${h}, saturation=${s}, brightness=${brightness}, route=${route}`,
+        );
+      }
+      let patches: Partial<DeviceStateValue>[];
 
-      const rgbPatch = this.buildLightPatch(FC.COLOR_RGB, '', instance);
-      rgbPatch.value = { 'color-rgb': { r, g, b } };
-      const patches: Partial<DeviceStateValue>[] = [rgbPatch];
-      if (this.findLightValue(FC.COLOR_MODE, instance)) {
-        patches.push(this.buildLightPatch(FC.COLOR_MODE, 'color', instance));
+      if (route === 'warm-white' || route === 'cool-white') {
+        const kelvin = route === 'warm-white' ? SIRI_WARM_WHITE_KELVIN : SIRI_COOL_WHITE_KELVIN;
+        patches = [
+          this.buildLightPatch(
+            FC.COLOR_TEMP,
+            this.colorTempPatchValue(kelvin, colorTemp),
+            instance,
+          ),
+          this.buildLightPatch(FC.COLOR_MODE, 'white', instance),
+        ];
+      } else if (route === 'white') {
+        // A neutral HomeKit color should use the bulb's brighter white LEDs,
+        // retaining the last selected white temperature.
+        patches = [this.buildLightPatch(FC.COLOR_MODE, 'white', instance)];
+      } else {
+        const [r, g, b] = hsvToRgb(h, s, brightness);
+        const rgbPatch = this.buildLightPatch(FC.COLOR_RGB, '', instance);
+        rgbPatch.value = { 'color-rgb': { r, g, b } };
+        patches = [rgbPatch];
+        if (colorMode) {
+          patches.push(this.buildLightPatch(FC.COLOR_MODE, 'color', instance));
+        }
       }
       this.setDeviceValues(patches);
       this.pendingHue.delete(instance);
@@ -598,12 +814,14 @@ export class LightAccessory extends BaseHubspaceAccessory {
       for (const [, svc] of this.svcs) {
         svc.updateCharacteristic(this.platform.Characteristic.On, this.noResponse);
       }
+      this.pushEffectCharacteristics();
       return;
     }
     for (const [instance, svc] of this.svcs) {
       svc.updateCharacteristic(this.platform.Characteristic.On, this.getPower(instance));
 
-      if (this.findLightValue(FC.BRIGHTNESS, instance)) {
+      if (this.findLightValue(FC.BRIGHTNESS, instance) ||
+          this.findLightValue(FC.BRIGHTNESS_PRESETS, instance)) {
         svc.updateCharacteristic(
           this.platform.Characteristic.Brightness, this.getBrightness(instance));
       }
@@ -617,6 +835,7 @@ export class LightAccessory extends BaseHubspaceAccessory {
           this.platform.Characteristic.Saturation, this.getSaturation(instance));
       }
     }
+    this.pushEffectCharacteristics();
   }
 }
 

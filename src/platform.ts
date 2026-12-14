@@ -27,6 +27,7 @@ export class HubspacePlatform implements DynamicPlatformPlugin {
   public readonly verbose: boolean;
   public readonly exposeStatusFault: boolean;
   public readonly invertOutletStatus: boolean;
+  public readonly exposeEffectSwitches: boolean;
   public readonly rainDelayDays: number | undefined;
   private readonly configured: boolean;
 
@@ -53,6 +54,7 @@ export class HubspacePlatform implements DynamicPlatformPlugin {
     this.verbose = this.cfg.verbose ?? false;
     this.exposeStatusFault = this.cfg.exposeStatusFault ?? false;
     this.invertOutletStatus = this.cfg.invertOutletStatus ?? false;
+    this.exposeEffectSwitches = this.cfg.exposeEffectSwitches ?? false;
     const rainDelayDays = Number(this.cfg.rainDelayDays);
     this.rainDelayDays = Number.isFinite(rainDelayDays) && rainDelayDays >= 1
       ? Math.min(15, Math.round(rainDelayDays))
@@ -189,6 +191,9 @@ export class HubspacePlatform implements DynamicPlatformPlugin {
               `  [debug] ${formatStateValueForLog(v)}`,
             );
           }
+          for (const fn of device.semanticFunctions ?? []) {
+            this.log.info(`  [debug] definition=${JSON.stringify(fn)}`);
+          }
         }
         continue;
       }
@@ -201,8 +206,9 @@ export class HubspacePlatform implements DynamicPlatformPlugin {
       if (existing) {
         // Keep accessory-specific preferences while refreshing discovery metadata.
         existing.context = { ...existing.context, ...this.buildContext(device) };
-        this.api.updatePlatformAccessories([existing]);
         const handler = createAccessory(this, existing, device);
+        // Handler setup may add services for newly supported capabilities.
+        this.api.updatePlatformAccessories([existing]);
         if (handler) {
           this.handlers.set(device.id, handler);
           this.log.info(`Restored: "${device.friendlyName}" (${device.deviceClass})`);

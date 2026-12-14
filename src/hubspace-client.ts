@@ -219,6 +219,7 @@ export class HubspaceClient {
         values: raw.state?.values ?? [],
         colorTempCategories: this.extractColorTempCategories(raw),
         fanSpeedCategories: this.extractFanSpeedCategories(raw),
+        semanticFunctions: raw.description?.functions ?? [],
       });
     }
 
@@ -255,6 +256,15 @@ export class HubspaceClient {
             ...(secondary.fanSpeedCategories ?? {}),
             ...(primary.fanSpeedCategories ?? {}),
           },
+          semanticFunctions: [
+            ...(primary.semanticFunctions ?? []),
+            ...(secondary.semanticFunctions ?? []).filter(
+              (fn) => !(primary.semanticFunctions ?? []).some(
+                (existingFn) => existingFn.functionClass === fn.functionClass
+                  && existingFn.functionInstance === fn.functionInstance,
+              ),
+            ),
+          ],
         };
         deduped.set(key, merged);
       }

@@ -29,6 +29,7 @@ function makeSvcMock() {
     addOptionalCharacteristic: jest.fn(),
     setCharacteristic: jest.fn().mockReturnThis(),
     updateCharacteristic: jest.fn(),
+    setPrimaryService: jest.fn(),
     _char: char,
   };
 }
@@ -48,6 +49,7 @@ const ValveType = { GENERIC_VALVE: 0, IRRIGATION: 1, SHOWER_HEAD: 2, WATER_FAUCE
 
 function makePlatform(opts: {
   exposeStatusFault?: boolean;
+  exposeEffectSwitches?: boolean;
   verbose?: boolean;
   rainDelayDays?: number;
 } = {}) {
@@ -57,6 +59,7 @@ function makePlatform(opts: {
     debug: false,
     verbose: opts.verbose ?? false,
     exposeStatusFault: opts.exposeStatusFault ?? false,
+    exposeEffectSwitches: opts.exposeEffectSwitches ?? false,
     invertOutletStatus: false,
     rainDelayDays: opts.rainDelayDays,
     api: {
@@ -166,12 +169,31 @@ function makeFanDevice(
 function makeLightDevice(
   values: DeviceStateValue[],
   colorTempCategories?: Record<string, Array<string | number>>,
+  semanticFunctions?: Array<Record<string, unknown>>,
 ) {
   return {
     id: 'light-1', allIds: ['light-1'], typeId: 'metadevice.device',
     friendlyName: 'Ceiling Light', deviceClass: 'light',
-    manufacturerName: 'Hubspace', model: 'test-model', values, colorTempCategories,
+    manufacturerName: 'Hubspace', model: 'test-model', values, colorTempCategories, semanticFunctions,
   };
+}
+
+function treeValues(overrides: { power?: string; brightness?: string; effect?: string } = {}): DeviceStateValue[] {
+  return [
+    sv(FC.POWER, overrides.power ?? 'on'),
+    sv(FC.BRIGHTNESS_PRESETS, overrides.brightness ?? 'high'),
+    sv(FC.COLOR_MODE, 'sequence'),
+    sv(FC.COLOR_SEQUENCE, overrides.effect ?? 'steady-warm-white-mcu', 'preset'),
+  ];
+}
+
+function treeEffectDefinition(names: string[]) {
+  return [{
+    functionClass: FC.COLOR_SEQUENCE,
+    functionInstance: 'preset',
+    type: 'category',
+    values: names.map(name => ({ name })),
+  }];
 }
 
 function makeOutletDevice(values: DeviceStateValue[]) {
@@ -788,6 +810,149 @@ describe('LightAccessory', () => {
 
       expect(platform._svc.updateCharacteristic).toHaveBeenCalledWith('Brightness', 75);
     });
+
+    it.each([
+      ['low', 33],
+      ['medium', 66],
+      ['high', 100],
+    ])('maps the %s preset to %i percent', (preset, expected) => {
+      const platform = makePlatform();
+      const acc = makeAccessoryMock(platform);
+      const device = makeLightDevice(treeValues({ brightness: preset }));
+      const lightAcc = new LightAccessory(platform as any, acc as any, device as any);
+
+      lightAcc.updateState(device.values);
+
+      expect(platform._svc.updateCharacteristic).toHaveBeenCalledWith('Brightness', expected);
+    });
+
+    it('writes the matching preset and turns the tree on', async () => {
+      jest.useFakeTimers();
+      const platform = makePlatform();
+      const acc = makeAccessoryMock(platform);
+      const device = makeLightDevice(treeValues({ power: 'off', brightness: 'low' }));
+      new LightAccessory(platform as any, acc as any, device as any);
+      const onSetBrightness = (platform._svc._char.onSet as jest.Mock).mock.calls[1][0];
+
+      onSetBrightness(75);
+      jest.runOnlyPendingTimers();
+      await Promise.resolve();
+      jest.runOnlyPendingTimers();
+      await Promise.resolve();
+      jest.useRealTimers();
+
+      expect(platform.client.setDeviceState).toHaveBeenCalledWith('light-1', [
+        expect.objectContaining({ functionClass: FC.BRIGHTNESS_PRESETS, value: 'high' }),
+        expect.objectContaining({ functionClass: FC.POWER, value: 'on' }),
+      ]);
+    });
+
+    it('turns a preset-only light off at zero percent', async () => {
+      jest.useFakeTimers();
+      const platform = makePlatform();
+      const acc = makeAccessoryMock(platform);
+      new LightAccessory(platform as any, acc as any, makeLightDevice(treeValues()) as any);
+      const onSetBrightness = (platform._svc._char.onSet as jest.Mock).mock.calls[1][0];
+
+      onSetBrightness(0);
+      jest.runOnlyPendingTimers();
+      await Promise.resolve();
+      jest.runOnlyPendingTimers();
+      await Promise.resolve();
+      jest.useRealTimers();
+
+      expect(platform.client.setDeviceState).toHaveBeenCalledWith(
+        'light-1',
+        [expect.objectContaining({ functionClass: FC.POWER, value: 'off' })],
+      );
+    });
+  });
+
+  describe('light effects', () => {
+    it('keeps effect switches hidden by default', () => {
+      const platform = makePlatform();
+      const acc = makeMultiServiceAccessoryMock(platform);
+      new LightAccessory(platform as any, acc as any, makeLightDevice(treeValues()) as any);
+
+      expect(acc.services.filter(service => service.subtype?.startsWith('effect-'))).toHaveLength(0);
+    });
+
+    it('uses the effects advertised by the device when enabled', () => {
+      const platform = makePlatform({ exposeEffectSwitches: true });
+      const acc = makeMultiServiceAccessoryMock(platform);
+      const definitions = treeEffectDefinition([
+        'candy-cane-mcu',
+        'demo-mcu',
+        'twinkle-warm-white-mcu',
+      ]);
+      new LightAccessory(platform as any, acc as any, makeLightDevice(treeValues(), undefined, definitions) as any);
+
+      expect(acc.services.map(service => service.subtype).filter(Boolean)).toEqual([
+        'effect-twinkle-warm-white-mcu',
+        'effect-candy-cane-mcu',
+      ]);
+    });
+
+    it('writes an effect, sequence mode, and power when selected while off', async () => {
+      jest.useFakeTimers();
+      const platform = makePlatform({ exposeEffectSwitches: true });
+      const acc = makeMultiServiceAccessoryMock(platform);
+      const definitions = treeEffectDefinition(['twinkle-warm-white-mcu']);
+      new LightAccessory(
+        platform as any,
+        acc as any,
+        makeLightDevice(treeValues({ power: 'off' }), undefined, definitions) as any,
+      );
+      const effect = acc.services.find(service => service.subtype === 'effect-twinkle-warm-white-mcu')!;
+      const onSet = (effect._char.onSet as jest.Mock).mock.calls[0][0];
+
+      onSet(true);
+      jest.runOnlyPendingTimers();
+      await Promise.resolve();
+      jest.useRealTimers();
+
+      expect(platform.client.setDeviceState).toHaveBeenCalledWith('light-1', expect.arrayContaining([
+        expect.objectContaining({ functionClass: FC.COLOR_SEQUENCE, value: 'twinkle-warm-white-mcu' }),
+        expect.objectContaining({ functionClass: FC.COLOR_MODE, value: 'sequence' }),
+        expect.objectContaining({ functionClass: FC.POWER, value: 'on' }),
+      ]));
+    });
+  });
+
+  describe('accessory information', () => {
+    it('keeps normal comma-containing models and shortens oversized SKU lists', () => {
+      const platform = makePlatform();
+      const normalAcc = makeMultiServiceAccessoryMock(platform);
+      new LightAccessory(platform as any, normalAcc as any, {
+        ...makeLightDevice([sv(FC.POWER, 'on')]),
+        model: 'Model A, Revision 2',
+      } as any);
+      const normalInfo = (normalAcc.getService as jest.Mock).mock.results[0].value;
+      expect(normalInfo.setCharacteristic).toHaveBeenCalledWith('Model', 'Model A, Revision 2');
+
+      const longAcc = makeMultiServiceAccessoryMock(platform);
+      const skuList = Array.from({ length: 9 }, (_, index) => `26LE310${13 + index}`).join(', ');
+      new LightAccessory(platform as any, longAcc as any, {
+        ...makeLightDevice([sv(FC.POWER, 'on')]),
+        model: skuList,
+      } as any);
+      const longInfo = (longAcc.getService as jest.Mock).mock.results[0].value;
+      expect(longInfo.setCharacteristic).toHaveBeenCalledWith('Model', '26LE31013');
+    });
+
+    it('caps HomeKit information fields at 64 characters', () => {
+      const platform = makePlatform();
+      const acc = makeMultiServiceAccessoryMock(platform);
+      new LightAccessory(platform as any, acc as any, {
+        ...makeLightDevice([sv(FC.POWER, 'on')]),
+        manufacturerName: 'H'.repeat(80),
+        friendlyName: 'N'.repeat(80),
+      } as any);
+      const info = (acc.getService as jest.Mock).mock.results[0].value;
+
+      expect(info.setCharacteristic).toHaveBeenCalledWith('Manufacturer', 'H'.repeat(64));
+      expect(info.setCharacteristic).toHaveBeenCalledWith('Name', 'N'.repeat(64));
+    });
   });
 
   describe('color temperature', () => {
@@ -888,6 +1053,165 @@ describe('LightAccessory', () => {
         [expect.objectContaining({ functionClass: FC.COLOR_TEMP, value: '6500K' })],
       );
       expect(platform.log.error).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('RGB and dedicated white modes', () => {
+    const colorLightValues = (includeWhite = true): DeviceStateValue[] => [
+      sv(FC.POWER, 'on'),
+      sv(FC.BRIGHTNESS, 100),
+      ...(includeWhite ? [sv(FC.COLOR_TEMP, 4000)] : []),
+      sv(FC.COLOR_RGB, { 'color-rgb': { r: 255, g: 0, b: 0 } }),
+      sv(FC.COLOR_MODE, 'color'),
+    ];
+
+    async function selectColor(
+      platform: ReturnType<typeof makePlatform>,
+      saturation: number,
+      hue = 30,
+    ): Promise<void> {
+      const hueSet = (platform._svc._char.onSet as jest.Mock).mock.calls
+        .find((call, index) => index >= 3 && typeof call[0] === 'function')?.[0];
+      const saturationSet = (platform._svc._char.onSet as jest.Mock).mock.calls
+        .find((call, index) => index >= 4 && typeof call[0] === 'function')?.[0];
+      hueSet(hue);
+      saturationSet(saturation);
+      jest.runOnlyPendingTimers();
+      await Promise.resolve();
+      jest.runOnlyPendingTimers();
+      await Promise.resolve();
+    }
+
+    it('uses the dedicated white mode for a neutral HomeKit color', async () => {
+      jest.useFakeTimers();
+      const platform = makePlatform();
+      const acc = makeAccessoryMock(platform);
+      new LightAccessory(platform as any, acc as any, makeLightDevice(colorLightValues()) as any);
+
+      await selectColor(platform, 0);
+      jest.useRealTimers();
+
+      expect(platform.client.setDeviceState).toHaveBeenCalledWith('light-1', [
+        expect.objectContaining({ functionClass: FC.COLOR_MODE, value: 'white' }),
+      ]);
+      const patches = (platform.client.setDeviceState as jest.Mock).mock.calls[0][1];
+      expect(patches.some((patch: DeviceStateValue) => patch.functionClass === FC.COLOR_RGB)).toBe(false);
+    });
+
+    it('continues using RGB for colors with saturation', async () => {
+      jest.useFakeTimers();
+      const platform = makePlatform();
+      platform.debug = true;
+      const acc = makeAccessoryMock(platform);
+      new LightAccessory(platform as any, acc as any, makeLightDevice(colorLightValues()) as any);
+
+      await selectColor(platform, 20);
+      jest.useRealTimers();
+
+      expect(platform.client.setDeviceState).toHaveBeenCalledWith('light-1', expect.arrayContaining([
+        expect.objectContaining({ functionClass: FC.COLOR_RGB }),
+        expect.objectContaining({ functionClass: FC.COLOR_MODE, value: 'color' }),
+      ]));
+      expect(platform.log.info).toHaveBeenCalledWith(
+        '[Device] HomeKit color selection for "Ceiling Light" ' +
+        '[default]: hue=30, saturation=20, brightness=100, route=rgb',
+      );
+    });
+
+    it('uses the dedicated white temperature for the Siri warm-white selection', async () => {
+      jest.useFakeTimers();
+      const platform = makePlatform();
+      platform.debug = true;
+      const acc = makeAccessoryMock(platform);
+      new LightAccessory(platform as any, acc as any, makeLightDevice(colorLightValues()) as any);
+
+      await selectColor(platform, 33, 31);
+      jest.useRealTimers();
+
+      expect(platform.client.setDeviceState).toHaveBeenCalledWith('light-1', [
+        expect.objectContaining({ functionClass: FC.COLOR_TEMP, value: 2825 }),
+        expect.objectContaining({ functionClass: FC.COLOR_MODE, value: 'white' }),
+      ]);
+      const patches = (platform.client.setDeviceState as jest.Mock).mock.calls[0][1];
+      expect(patches.some((patch: DeviceStateValue) => patch.functionClass === FC.COLOR_RGB)).toBe(false);
+      expect(platform.log.info).toHaveBeenCalledWith(
+        '[Device] HomeKit color selection for "Ceiling Light" ' +
+        '[default]: hue=31, saturation=33, brightness=100, route=warm-white',
+      );
+    });
+
+    it('keeps nearby pastel colors outside the Siri warm-white range on RGB', async () => {
+      jest.useFakeTimers();
+      const platform = makePlatform();
+      const acc = makeAccessoryMock(platform);
+      new LightAccessory(platform as any, acc as any, makeLightDevice(colorLightValues()) as any);
+
+      await selectColor(platform, 40, 31);
+      jest.useRealTimers();
+
+      expect(platform.client.setDeviceState).toHaveBeenCalledWith('light-1', expect.arrayContaining([
+        expect.objectContaining({ functionClass: FC.COLOR_RGB }),
+        expect.objectContaining({ functionClass: FC.COLOR_MODE, value: 'color' }),
+      ]));
+    });
+
+    it('uses the dedicated white temperature for the Siri cool-white selection', async () => {
+      jest.useFakeTimers();
+      const platform = makePlatform();
+      platform.debug = true;
+      const acc = makeAccessoryMock(platform);
+      new LightAccessory(platform as any, acc as any, makeLightDevice(colorLightValues()) as any);
+
+      await selectColor(platform, 17, 208);
+      jest.useRealTimers();
+
+      expect(platform.client.setDeviceState).toHaveBeenCalledWith('light-1', [
+        expect.objectContaining({ functionClass: FC.COLOR_TEMP, value: 6200 }),
+        expect.objectContaining({ functionClass: FC.COLOR_MODE, value: 'white' }),
+      ]);
+      const patches = (platform.client.setDeviceState as jest.Mock).mock.calls[0][1];
+      expect(patches.some((patch: DeviceStateValue) => patch.functionClass === FC.COLOR_RGB)).toBe(false);
+      expect(platform.log.info).toHaveBeenCalledWith(
+        '[Device] HomeKit color selection for "Ceiling Light" ' +
+        '[default]: hue=208, saturation=17, brightness=100, route=cool-white',
+      );
+    });
+
+    it('keeps nearby pale blue colors outside the Siri cool-white range on RGB', async () => {
+      jest.useFakeTimers();
+      const platform = makePlatform();
+      const acc = makeAccessoryMock(platform);
+      new LightAccessory(platform as any, acc as any, makeLightDevice(colorLightValues()) as any);
+
+      await selectColor(platform, 25, 208);
+      jest.useRealTimers();
+
+      expect(platform.client.setDeviceState).toHaveBeenCalledWith('light-1', expect.arrayContaining([
+        expect.objectContaining({ functionClass: FC.COLOR_RGB }),
+        expect.objectContaining({ functionClass: FC.COLOR_MODE, value: 'color' }),
+      ]));
+    });
+
+    it('keeps neutral selections on RGB-only bulbs in RGB mode', async () => {
+      jest.useFakeTimers();
+      const platform = makePlatform();
+      const acc = makeAccessoryMock(platform);
+      new LightAccessory(platform as any, acc as any, makeLightDevice(colorLightValues(false)) as any);
+
+      const hueSet = (platform._svc._char.onSet as jest.Mock).mock.calls[2][0];
+      const saturationSet = (platform._svc._char.onSet as jest.Mock).mock.calls[3][0];
+      hueSet(30);
+      saturationSet(0);
+      jest.runOnlyPendingTimers();
+      await Promise.resolve();
+      jest.runOnlyPendingTimers();
+      await Promise.resolve();
+      jest.useRealTimers();
+
+      expect(platform.client.setDeviceState).toHaveBeenCalledWith('light-1', expect.arrayContaining([
+        expect.objectContaining({ functionClass: FC.COLOR_RGB }),
+        expect.objectContaining({ functionClass: FC.COLOR_MODE, value: 'color' }),
+      ]));
     });
   });
 

@@ -235,6 +235,36 @@ describe('getDevices — semantic categories', () => {
       ],
     });
   });
+
+  it('preserves semantic definitions for unsupported-device diagnostics', async () => {
+    fsMock.readFile.mockResolvedValue(JSON.stringify(validTokens()) as any);
+    axiosMock.get.mockResolvedValue({ data: usersMe });
+    const client = makeClient();
+    await client.initialize();
+    const http = (axiosMock.create as jest.Mock).mock.results[0].value;
+    const temperatureDefinition = {
+      functionClass: FC.TEMPERATURE,
+      functionInstance: 'heat-setpoint',
+      type: 'number',
+      values: [{ range: { min: 50, max: 90, step: 1 } }],
+    };
+    http.get.mockResolvedValue({
+      data: [{
+        id: 'thermostat-1',
+        typeId: 'metadevice.device',
+        friendlyName: 'Breakroom',
+        description: {
+          device: { deviceClass: 'thermostat' },
+          functions: [temperatureDefinition],
+        },
+        state: { metadeviceId: 'thermostat-1', values: [] },
+      }],
+    });
+
+    const devices = await client.getDevices();
+
+    expect(devices[0].semanticFunctions).toEqual([temperatureDefinition]);
+  });
 });
 
 // ── Token storage ─────────────────────────────────────────────────────────────
